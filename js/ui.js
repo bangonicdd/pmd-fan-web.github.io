@@ -114,7 +114,10 @@ const UI = (() => {
     setTimeout(() => t.classList.add('out'), 1600);
     setTimeout(() => t.remove(), 2100);
   }
-  return { open, close, key, isOpen, confirm, alert, toast, closeAll, top: () => stack[stack.length - 1] };
+  // AI·텍스트 모드 (js/agent.js): 맨 위 창의 선택지를 이름으로 고른다 (사람의 실수 클릭을 막는 0.3초 대기는 두지 않는다)
+  const chooseTop = i => { const m = stack[stack.length - 1]; if (!m || !m.opts.choices || !m.opts.choices[i] || m.opts.choices[i].disabled) return false; choose(m, i); return true; };
+  const cancelTop = () => { const m = stack[stack.length - 1]; if (!m || m.opts.cancel === false) return false; cancel(m); return true; };
+  return { open, close, key, isOpen, confirm, alert, toast, closeAll, top: () => stack[stack.length - 1], chooseTop, cancelTop };
 })();
 
 // 포켓몬 표시용 작은 HTML 조각

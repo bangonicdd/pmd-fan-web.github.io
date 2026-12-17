@@ -48,6 +48,7 @@ const Story = (() => {
         full = fill(text, vars); shown = 0; box.classList.remove('typed');
         const say = box.querySelector('.story-say'); say.textContent = '';
         clearInterval(timer);
+        if (window.AGENT_MODE === true) { finishTyping(); return; }   // AI·텍스트 모드: 한 글자씩 나오는 연출 없이 바로 전부
         timer = setInterval(() => { shown += 1; say.textContent = full.slice(0, shown); if (shown >= full.length) finishTyping(); }, TYPE_MS);
       };
       const next = () => {

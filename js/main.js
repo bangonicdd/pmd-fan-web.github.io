@@ -3796,7 +3796,7 @@ const Game = (() => {
     // 감사 선물 (선택). 선물을 받지 않는 탐험대면 감사 편지만
     if (s.revived.noGift) {
       UI.open({ title: L('💌 감사 편지', '💌 Thank-you letter'), html: L(`<p><b>${esc(from || '구조해 준 탐험대')}</b> 님은 감사 선물을 받지 않아요. 감사 편지만 보낼게요.</p>`, `<p><b>${esc(from || 'The team that rescued you')}</b> doesn't accept gifts. Only a thank-you letter will be sent.</p>`),
-        choices: [{ label: L('감사 편지를 보낸다', 'Send a thank-you letter'), fn: () => sendThanks(s, null) }], cancel: false });
+        choices: [{ label: L('감사 편지를 보낸다', 'Send a thank-you letter'), fn: () => sendThanks(s, null) }, ...thanksLater()], cancel: false });
       return;
     }
     const gifts = [...save.bag.map((b, i) => ({ id: b.id, from: 'bag', i })), ...Object.keys(save.storage).filter(id => save.storage[id] > 0).map(id => ({ id, from: 'storage' }))]
@@ -3809,10 +3809,12 @@ const Game = (() => {
         ...gifts.slice(0, 40).map(g => ({ label: `${ITEMS[g.id].icon} ${esc(ITEMS[g.id].n)} <span class="dim">(${g.from === 'bag' ? L('가방', 'bag') : L('창고', 'storage')})</span>`, fn: () => {
           if (g.from === 'bag') save.bag.splice(g.i, 1); else { save.storage[g.id]--; if (save.storage[g.id] <= 0) delete save.storage[g.id]; }
           sendThanks(s, g.id);
-        } }))],
+        } })), ...thanksLater()],
       cancel: false,
     });
   }
+  // AI·텍스트 모드 (fork): 감사 편지는 다른 플레이어에게 가는 메시지라 사람이 고른다. '나중에'를 고르면 임무 탭의 '이어서 탐험'에서 다시 묻는다 (receiveAOKAgain)
+  const thanksLater = () => (window.AGENT_MODE === true ? [{ label: L('나중에 (사람이 임무 탭에서 보내기)', 'Later (a person sends it from the Missions tab)'), fn: () => renderTown() }] : []);
   function receiveAOKAgain() {
     const s = save.sos; if (!s || !s.revived) return;
     if (!s.online) { s.thx = 'code'; persist(); return resumeSOS(); }   // 예전 코드 구조: 감사 코드 없이 바로

@@ -7,10 +7,13 @@ const Dungeon = (() => {
   const T = { base: 0, cursor: 0, moveEnd: 0, busyUntil: 0 };
   const LOG = [];
   let canvas, ctx, mini, mctx, rafId = 0, logicTimer = 0, pendingKey = null;
+  let logHook = null, autoGuard = null;   // AI·텍스트 모드 (js/agent.js)가 거는 갈고리. 보통 화면에서는 늘 null
   let hudCache = '', logCache = '', moveCache = '', quickCache = '';
 
   const now = () => performance.now();
-  const spd = () => (Game.save.settings.fast ? 0.55 : 1);
+  // AI·텍스트 모드 (?agent=1, js/agent.js): 연출을 거의 0으로 줄여 턴이 바로 끝나게 한다
+  const agentMode = () => typeof window !== 'undefined' && window.AGENT_MODE === true;
+  const spd = () => (agentMode() ? 0.02 : Game.save.settings.fast ? 0.55 : 1);
   const busy = () => now() < T.busyUntil;
   const P = () => D.player;
   const idx = (x, y) => y * D.w + x;
@@ -25,9 +28,12 @@ const Dungeon = (() => {
   const nm = c => (c.outlaw ? L('수배범 ', 'Outlaw ') : '') + (nickOf(c) || spName(looksOf(c)));
 
   // cls: 로그 색 구분 (super 효과가 굉장함 / weak 효과가 별로)
+  // turn·floor: AI·텍스트 모드의 턴 번호 로그용 (보통 화면은 쓰지 않는다)
   function log(text, at, cls) {
-    LOG.push({ text, at: at ?? Math.max(T.cursor, now()), cls });
+    const e = { text, at: at ?? Math.max(T.cursor, now()), cls, turn: D ? D.turn : 0, floor: run ? run.floor : 0 };
+    LOG.push(e);
     if (LOG.length > 300) LOG.shift();
+    if (logHook) logHook(e);
   }
 
   // ───────────────────────── 맵 생성 ─────────────────────────
@@ -2884,8 +2890,9 @@ const Dungeon = (() => {
     return false;
   }
   // 아이템 던지기 (플레이어·적 공통): 앞으로 10칸 날아가 처음 맞은 포켓몬에게 효과, 안 맞으면 떨어진다
-  function throwItem(user, id, dir) {
-    const it = ITEMS[id], [dx, dy] = DIRS[dir];
+  // 던진 도구가 날아가는 곳: 멈추는 칸과 맞는 상대 (AI·텍스트 모드의 던지기 대상 목록도 이것을 쓴다)
+  function throwPath(user, dir) {
+    const [dx, dy] = DIRS[dir];
     let x = user.x, y = user.y, hit = null;
     for (let i = 0; i < 10; i++) {   // 직선 기술처럼 벽 모서리는 지나간다
       if (!openAt(x + dx, y + dy)) break;
@@ -2894,6 +2901,11 @@ const Dungeon = (() => {
       if (c && party(user) && party(c)) continue;   // 탐험대가 던진 것은 동료를 지나간다
       if (c) { hit = c; break; }
     }
+    return { x, y, hit };
+  }
+  function throwItem(user, id, dir) {
+    const it = ITEMS[id];
+    const { x, y, hit } = throwPath(user, dir);
     user.dir = dir;
     const t0 = schedAction(user, 'Attack', 260 * spd());
     D.fx.push({ kind: 'proj', x0: user.x, y0: user.y, x1: x, y1: y, at: t0 + 60, dur: 200 * spd(), color: '#ddd', icon: it.icon });
@@ -3310,8 +3322,10 @@ const Dungeon = (() => {
   function startAuto(kind, extra = {}) {
     if (!D || D.dead) return;
     // O: 적이 보이면 자동 전투 한 턴 (예전 Tab), 아니면 자동 이동 (적을 만나면 멈춘다)
-    if (kind === 'explore' && engageable().length) { autoFight(); return; }   // 닿지 않는 적(웅덩이 위 등)만 보이면 그냥 자동 이동
-    if (kind !== 'fight' && (kind === 'rest' ? hostilesVisible() : engageable()).length) { log(L('근처에 적이 있어서 할 수 없다!', "Can't do that with enemies nearby!"), now()); return; }
+    // AI·텍스트 모드: 잠든 적은 없는 셈 치고 지나간다 (가까워지면 안전 멈춤이 세운다)
+    const foesNow = () => (extra.agent ? engageable().filter(f => f.status !== 'slp') : engageable());
+    if (kind === 'explore' && foesNow().length) { autoFight(extra.agent ? { skipSleep: true } : undefined); return; }   // 닿지 않는 적(웅덩이 위 등)만 보이면 그냥 자동 이동
+    if (kind !== 'fight' && (kind === 'rest' ? hostilesVisible() : foesNow()).length) { log(L('근처에 적이 있어서 할 수 없다!', "Can't do that with enemies nearby!"), now()); return; }
     if (kind === 'rest' && P().hp >= P().maxhp && !P().status) { log(L('휴식할 필요가 없다.', 'No need to rest.'), now()); return; }
     D.auto = { kind, hp: P().hp, n: 0, ...extra };
   }
@@ -3330,12 +3344,13 @@ const Dungeon = (() => {
   function autoTick() {
     const a = D.auto, p = P();
     if (!a) return;
+    if (a.agent && autoGuard) { const why = autoGuard(a); if (why) { stopAuto(L(`자동 멈춤: ${why}`, `Auto stopped: ${why}`)); return; } }   // AI·텍스트 모드의 안전 멈춤
     const chip = D.wxChip || 0; D.wxChip = 0;   // 모래바람 데미지는 '공격을 받았다'로 치지 않는다 (HP가 위험해지면 멈춘다)
     if ((p.hp + chip < a.hp || (chip && p.hp <= p.maxhp * DANGER_HP)) && a.kind !== 'fight') { stopAuto(p.belly <= 0 ? L('배가 고파서 HP가 줄고 있다! 무언가 먹어야 한다.', 'Hunger is draining HP! Eat something.') : L('공격을 받았다!', 'You were attacked!')); return; }
     a.hp = p.hp;
     if (++a.n > 800) { stopAuto(); return; }
     if (a.kind === 'fight') { autoFight(); D.auto = null; return; }
-    if ((a.kind === 'rest' ? hostilesVisible() : engageable()).length) { stopAuto(L('적이 나타났다! (O: 자동 전투 한 턴)', 'An enemy appeared! (O: one turn of auto battle)')); return; }
+    if ((a.kind === 'rest' ? hostilesVisible() : a.agent ? engageable().filter(f => f.status !== 'slp') : engageable()).length) { stopAuto(L('적이 나타났다! (O: 자동 전투 한 턴)', 'An enemy appeared! (O: one turn of auto battle)')); return; }
     if (a.kind === 'rest') {
       if (p.hp >= p.maxhp && !p.status) { stopAuto(L('HP가 가득 찼다.', 'HP is full.')); return; }
       if (p.belly <= 0) { stopAuto(); return; }
@@ -3427,10 +3442,15 @@ const Dungeon = (() => {
   }
   const approachPath = (p, f) => bfs(p.x, p.y, (x, y) => Math.max(Math.abs(x - f.x), Math.abs(y - f.y)) <= 1 && diagOK(x, y, Math.sign(f.x - x), Math.sign(f.y - y)), { blockMons: true, self: p, avoidTraps: true, passAllies: true, max: 1500 });
   const engageable = () => { const p = P(); return hostilesVisible().filter(f => canHitNow(p, f) || approachPath(p, f)); };
-  function autoFight() {
+  // opts.skipSleep (AI·텍스트 모드): 잠든 적은 고르지 않는다
+  function autoFight(opts) {
     const p = P();
     if (!hostilesVisible().length) { log(L('주변에 적이 없다.', 'No enemies nearby.'), now()); return; }
-    const foes = engageable();
+    let foes = engageable();
+    if (opts && opts.skipSleep && foes.length) {
+      foes = foes.filter(f => f.status !== 'slp');
+      if (!foes.length) { log(L('잠든 적뿐이라 깨우지 않으려고 자동 전투를 하지 않았다.', 'Only sleeping enemies, so auto battle left them alone.'), now()); return; }
+    }
     if (!foes.length) { log(L('닿지 않는 곳에 있는 적뿐이다.', 'Only enemies you cannot reach.'), now()); return; }
     if (p.hp < p.maxhp * AUTO_STOP_HP) { log(L('HP가 너무 낮다! 직접 조작하세요.', 'HP is too low! Take control yourself.'), now()); return; }
     // 지금 칠 수 있는 적 → 아니면 걸어서 가장 가까이 갈 수 있는 적
@@ -4665,6 +4685,144 @@ const Dungeon = (() => {
       b.title = b.title.replace(/^[^:]*?(?=:|$)/, keys.map(keyLabel).join(' / ') || L('키 없음', 'no key'));
     }
   }
+  // ───────────────────────── AI·텍스트 모드 (?agent=1) ─────────────────────────
+  // 화면을 그리지 않고 지금 상태를 순수한 자료로 내보낸다. 판정은 게임 함수(passable·diagOK·lineClear·canHitNow·repeatBlocked 등)를 그대로 쓰고,
+  // 글로 옮기기·행동 목록·안전 멈춤 규칙은 js/agent-core.js (Node에서 시험할 수 있게 따로)
+  const agentIds = new WeakMap();
+  let agentSeq = 0;
+  const agentId = c => { if (!agentIds.has(c)) agentIds.set(c, ++agentSeq); return agentIds.get(c); };
+  const agentIdle = () => !!(D && run && !D.dead && !busy() && !UI.isOpen() && !D.prompts.length && !D.auto);
+  // 이 기술이 지금 닿는 적 (자동 전투가 쓰는 사거리 판정과 같다)
+  function agentMoveHits(p, mv, mid, f) {
+    const dx = f.x - p.x, dy = f.y - p.y, dist = Math.max(Math.abs(dx), Math.abs(dy)), aligned = dist > 0 && (dx === 0 || dy === 0 || Math.abs(dx) === Math.abs(dy));
+    if (mv.r === 'f') return (dist === 1 && diagOK(p.x, p.y, Math.sign(dx), Math.sign(dy))) || (MOVE_RULES[mid]?.reach >= 2 && dist <= 2 && reachHit(p, f));
+    if (mv.r === 'p') return aligned && dist <= PROJ_RANGE && lineClear(p, dirIndex(dx, dy), dist);
+    if (mv.r === 'r') return dist <= 3 && los(p.x, p.y, f.x, f.y);
+    return false;
+  }
+  function agentCreature(c, p) {
+    const dx = c.x - p.x, dy = c.y - p.y, dist = Math.max(Math.abs(dx), Math.abs(dy)), aligned = dist > 0 && (dx === 0 || dy === 0 || Math.abs(dx) === Math.abs(dy));
+    const dir = dist ? dirIndex(Math.sign(dx), Math.sign(dy)) : null, hostile = hostileTo(p, c);
+    return {
+      id: agentId(c), name: nm(c), sp: looksOf(c), lv: c.lv, x: c.x, y: c.y, dx, dy, dist, dir: aligned ? dir : null,
+      hp: c.hp, maxhp: c.maxhp, status: c.status || null, statusName: c.status ? STATUS_NAMES[c.status] : null, statusT: c.status ? c.statusT || 0 : 0,
+      sleeping: c.status === 'slp', napping: !!c.napping, boss: !!c.boss, ally: !!c.ally, npc: !!c.npc, shop: !!c.shopkeeper, rescue: !!(c.npc && c.mission), outlaw: !!c.outlaw,
+      hostile, inLine: aligned && dist <= PROJ_RANGE && lineClear(p, dir, dist), canHitNow: hostile ? canHitNow(p, c) : false,
+      effects: timedEffects(c).map(([, n, t]) => ({ name: n, turns: t })),
+    };
+  }
+  // 안전 멈춤에 쓰는 가벼운 자료 (자동 행동 중 매 턴 본다)
+  function agentSafety() {
+    if (!D || !run) return null;
+    const p = P();
+    return {
+      hp: p.hp, maxhp: p.maxhp, belly: p.belly, status: p.status || null, effects: timedEffects(p).map(e => e[1]),
+      foes: D.mons.filter(m => hostileTo(p, m) && seen(m) && m.hp > 0).map(m => ({ id: agentId(m), name: nm(m), x: m.x, y: m.y, dist: cheb(m, p), sleeping: m.status === 'slp' })),
+    };
+  }
+  function agentSnapshot() {
+    if (!D || !run) return null;
+    const p = P(), wx = weatherRaw();
+    // 시야 안 칸 (+1칸 둘레): u 모름 / w 벽 / f 보이는 바닥 / e 와 본 바닥 / l 웅덩이
+    let x0 = p.x, y0 = p.y, x1 = p.x, y1 = p.y;
+    for (let y = 0; y < D.h; y++) for (let x = 0; x < D.w; x++) if (D.visible[idx(x, y)] === 1) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    x0 = Math.max(0, x0 - 1); y0 = Math.max(0, y0 - 1); x1 = Math.min(D.w - 1, x1 + 1); y1 = Math.min(D.h - 1, y1 + 1);
+    const rows = [];
+    for (let y = y0; y <= y1; y++) {
+      let r = '';
+      for (let x = x0; x <= x1; x++) {
+        const k = idx(x, y), vis = D.visible[k] === 1, known = vis || D.explored[k];
+        r += !known ? 'u' : D.tiles[k] === 0 ? 'w' : liquidAt(x, y) ? 'l' : vis ? 'f' : 'e';
+      }
+      rows.push(r);
+    }
+    const stairsKnown = !D.stairsHidden && D.explored[idx(D.stairs.x, D.stairs.y)];
+    const fi = footItem();
+    return {
+      dungeon: { id: D.dg.id, name: D.dg.n, floors: D.dg.floors, endless: !!D.dg.endless }, floor: run.floor, hard: !!run.hard,
+      turn: D.turn, turns: run.turns || 0, idle: agentIdle(), busy: busy(), auto: D.auto ? D.auto.kind : null, dead: !!D.dead,
+      weather: wx && WEATHERS[wx] ? WEATHERS[wx].n : null, terrain: D.terrain && TERRAINS[D.terrain] ? TERRAINS[D.terrain].n : null,
+      me: {
+        name: nm(p), sp: looksOf(p), lv: p.lv, x: p.x, y: p.y, dir: p.dir, hp: p.hp, maxhp: p.maxhp, belly: Math.ceil(p.belly), bellyMax: 100,
+        status: p.status || null, statusName: p.status ? STATUS_NAMES[p.status] : null, statusT: p.status ? p.statusT || 0 : 0,
+        effects: timedEffects(p).map(([, n, t, k]) => ({ name: n, turns: t, good: k === 'good' })), bound: p.boundT || 0,
+        held: p.held && ITEMS[p.held] ? ITEMS[p.held].n : null,
+        stages: Object.entries(p.stages || {}).filter(([, v]) => v).map(([k, v]) => ({ name: STAT_NAMES[k], v })),
+      },
+      money: Game.save.money, runMoney: run.money || 0,
+      account: typeof Online !== 'undefined' && Online.enabled() && Online.loggedIn() ? Online.name() : null,
+      party: (run.party || []).map(a => ({ name: nm(a), lv: a.lv, hp: a.fainted ? 0 : a.hp, maxhp: a.maxhp, fainted: !!a.fainted, x: a.x, y: a.y, status: a.status || null })),
+      boss: D.boss && D.boss.hp > 0 ? { ...agentCreature(D.boss, p), seen: seen(D.boss) } : null,
+      stairs: D.stairsHidden ? { hidden: true } : stairsKnown ? { x: D.stairs.x, y: D.stairs.y, dist: cheb(D.stairs, p), here: D.stairs.x === p.x && D.stairs.y === p.y } : null,
+      map: { x0, y0, rows },
+      mons: D.mons.filter(m => m.hp > 0 && seen(m)).map(m => agentCreature(m, p)),
+      items: D.items.filter(i => D.visible[idx(i.x, i.y)] === 1).map(i => ({ x: i.x, y: i.y, name: i.money ? L('돈', 'Money') : ITEMS[i.id] ? ITEMS[i.id].n : String(i.id), n: i.n || 1, money: i.money || 0, price: i.price || 0, dist: cheb(i, p) })),
+      traps: D.traps.filter(t => t.seen && D.explored[idx(t.x, t.y)]).map(t => ({ x: t.x, y: t.y, name: TRAPS[t.kind] ? TRAPS[t.kind].n : t.kind, dist: cheb(t, p) })),
+      foot: fi ? { name: ITEMS[fi.id].n, n: fi.n || 1 } : null,
+      dirs: DIRS.map(([dx, dy], d) => {
+        const x = p.x + dx, y = p.y + dy, c = creatureAt(x, y);
+        return {
+          dir: d, x, y, wall: !openAt(x, y), passable: passable(p, x, y), diag: diagOK(p.x, p.y, dx, dy), liquid: liquidAt(x, y) ? LIQUIDS[liquidAt(x, y)].n : null,
+          creature: c ? { id: agentId(c), name: nm(c), hostile: hostileTo(p, c), ally: !!c.ally, npc: !!c.npc && !c.letPass, sleeping: c.status === 'slp' } : null,
+          trap: (t => (t ? TRAPS[t.kind]?.n || t.kind : null))(D.traps.find(t => t.seen && t.x === x && t.y === y)),
+          stairs: stairsKnown && D.stairs.x === x && D.stairs.y === y, throwHit: (h => (h && h !== p ? { id: agentId(h), name: nm(h), hostile: hostileTo(p, h) } : null))(throwPath(p, d).hit),
+        };
+      }),
+      moves: p.moves.map((m, i) => {
+        const base = DATA.moves[m.id], mv = liveMove(p, m.id) || base;
+        const block = m.pp <= 0 ? L('PP 없음', 'No PP') : p.tauntT && base.c === 1 ? L(`도발 (${p.tauntT}턴 남음)`, `Taunted (${p.tauntT} turns)`)
+          : repeatBlocked(p, m.id, D.turn) ? L('연속으로 쓸 수 없음', "Can't use twice in a row") : selfKOBlocked(p, m.id) ? L('HP 절반 이상 필요', 'Needs at least half HP') : null;
+        return {
+          slot: i, name: base.n, type: typeName(mv.t), range: mv.r, power: mv.p || 0, pp: m.pp, max: m.max, block,
+          targets: D.mons.filter(f => f.hp > 0 && seen(f) && hostileTo(p, f) && agentMoveHits(p, mv, m.id, f)).map(f => ({ id: agentId(f), name: nm(f), dir: cheb(f, p) ? dirIndex(Math.sign(f.x - p.x), Math.sign(f.y - p.y)) : null, dist: cheb(f, p) })),
+        };
+      }),
+      bag: run.bag.map((b, i) => {
+        const it = ITEMS[b.id] || { n: String(b.id) };
+        return { slot: i, name: it.n, n: b.n || 1, desc: it.d || '', use: it.use && it.use !== 'none' ? it.use : null, held: !!it.held, holdBlock: it.held ? heldBlockReason(p.baseAbility ?? p.ability, b.id) || null : null };
+      }),
+      bagMax: bagMax(),
+      settings: { noBumpAttack: !!Game.save.settings.noBumpAttack },
+    };
+  }
+  // 행동 하나: { ok, why } (ok면 턴을 썼거나 자동 행동·창이 시작됐다)
+  function agentPerform(a) {
+    if (!D || !run) return { ok: false, why: L('던전 밖이다', 'Not in a dungeon') };
+    if (D.dead) return { ok: false, why: L('쓰러졌다', 'Fainted') };
+    if (a.t === 'stop') { if (!D.auto) return { ok: false, why: L('자동 행동 중이 아니다', 'No auto action running') }; stopAuto(L('자동 행동을 멈췄다.', 'Stopped the auto action.')); return { ok: true }; }
+    if (UI.isOpen()) return { ok: false, why: L('창이 열려 있다 (창의 선택지를 먼저 고른다)', 'A window is open (pick one of its choices first)') };
+    if (D.auto) return { ok: false, why: L(`자동 행동(${D.auto.kind}) 중이다 (멈추기를 먼저)`, `Auto action (${D.auto.kind}) running (stop it first)`) };
+    if (busy() || D.prompts.length) return { ok: false, why: L('앞 행동을 처리하는 중이다', 'Still processing the previous action') };
+    const p = P(), r = v => (v ? { ok: true } : { ok: false, why: L('받아들여지지 않았다 (로그를 본다)', 'Not accepted (see the log)') });
+    const bagOk = () => a.slot >= 0 && a.slot < run.bag.length;
+    const autoMark = () => { if (D.auto) { D.auto.agent = true; D.auto.agentBase = agentSafety(); return { ok: true }; } return { ok: true, noTurn: true }; };
+    switch (a.t) {
+      case 'move': return r(act({ t: 'move', dir: a.dir }));
+      case 'face': p.dir = a.dir; return { ok: true, noTurn: true };
+      case 'attack': if (a.dir != null) p.dir = a.dir; return r(act({ t: 'attack' }));
+      case 'skill': if (a.dir != null) { p.dir = a.dir; return r(act({ t: 'skill', slot: a.slot, autoFace: false })); } return r(act({ t: 'skill', slot: a.slot }));
+      case 'wait': log(L(`대기 (${a.why || '직접 고름'})`, `Wait (${a.why || 'chosen'})`), now()); return r(act({ t: 'wait' }));
+      case 'use': if (!bagOk()) break; return r(act({ t: 'item', slot: a.slot, mode: 'use', move: a.move }));
+      case 'throw': if (!bagOk()) break; if (a.dir != null) p.dir = a.dir; return r(act({ t: 'item', slot: a.slot, mode: 'throw' }));
+      case 'drop': if (!bagOk()) break; return r(act({ t: 'item', slot: a.slot, mode: 'drop' }));
+      case 'hold': {
+        if (!bagOk() || !ITEMS[run.bag[a.slot].id]?.held) break;
+        const why = heldBlockReason(p.baseAbility ?? p.ability, run.bag[a.slot].id); if (why) return { ok: false, why };
+        equipHeld(a.slot); return { ok: true, noTurn: true };
+      }
+      case 'pick': return r(act({ t: 'foot', mode: 'pick' }));
+      case 'stairs': tryStairs(); return autoMark();
+      case 'explore': startAuto('explore', { agent: true }); return autoMark();
+      case 'rest': startAuto('rest', { agent: true }); return autoMark();
+      case 'fight': autoFight({ skipSleep: !a.wake }); return { ok: true };
+    }
+    return { ok: false, why: L('모르는 행동이다', 'Unknown action') };
+  }
+  const agent = {
+    snapshot: agentSnapshot, safety: agentSafety, perform: agentPerform, idle: agentIdle,
+    setLogHook: fn => { logHook = fn || null; }, setAutoGuard: fn => { autoGuard = fn || null; },
+  };
+
   function enter(r) {
     ROGUE_LEARNER = r.mode === 'rogue' ? (r.p.rsp || r.p.sp) : null;   // 로그라이크: 들어간 포켓몬이 배울 수 있는 기술머신만 나온다
     updateKeyHints();
@@ -4683,5 +4841,5 @@ const Dungeon = (() => {
     clearInterval(logicTimer); logicTimer = 0;
     pendingKey = null;
   }
-  return { devJump, rebuildMap: () => { if (D) buildMapCanvas(); }, moveOrder, layoutVpad, padSettings, gamepadGuide, showLog, showStatus, partyMenu, floorCandidates, updateKeyHints, init, enter, leave, get run() { return run; }, get floor() { return D; }, stopAuto, showHelp, addToBag, _log: LOG };
+  return { devJump, rebuildMap: () => { if (D) buildMapCanvas(); }, moveOrder, layoutVpad, padSettings, gamepadGuide, showLog, showStatus, partyMenu, floorCandidates, updateKeyHints, init, enter, leave, get run() { return run; }, get floor() { return D; }, stopAuto, showHelp, addToBag, agent, _log: LOG };
 })();

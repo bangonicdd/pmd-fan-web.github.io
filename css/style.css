@@ -979,3 +979,25 @@ body.flat-bg .vp-stick.on .vp-thumb { background: #8bb8ea; }
 body.flat-bg .rank-badge.r7, body.flat-bg .rank-badge.r8 { background: #ffd65a44; }
 body.flat-bg .rank-bar i { background: #ffc24a; }
 body.flat-bg .junk-bar i { background: #f8d466; }
+
+/* ── AI·텍스트 모드 (fork, js/agent.js): ?agent=1 일 때만 ── */
+.agent-toggle { margin-bottom: 10px; }
+body.agent-mode *, body.agent-mode *::before, body.agent-mode *::after { animation: none !important; transition: none !important; }
+body.agent-mode #title-deco, body.agent-mode #view-wrap, body.agent-mode #hud, body.agent-mode #bottom, body.agent-mode #vpad { display: none !important; }
+body.agent-mode .screen.active { width: calc(100% - min(560px, 50vw)); }
+#agent-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 50vw); overflow: auto; z-index: 40; background: #0d1424; color: #eef; border-left: 2px solid #3a5a9a; padding: 8px 12px; box-sizing: border-box; font-size: 14px; line-height: 1.45; }
+#agent-panel.full { left: 0; width: auto; border-left: 0; }
+#agent-panel h2 { font-size: 15px; margin: 10px 0 4px; color: #ffd35a; }
+#agent-panel h3 { font-size: 13px; margin: 6px 0 2px; color: #9cc8ff; }
+#agent-panel pre { margin: 0; white-space: pre-wrap; font-family: 'D2Coding', 'Consolas', 'Noto Sans Mono CJK KR', monospace; font-size: 13px; }
+#agent-map pre { white-space: pre; line-height: 1.1; }
+#agent-panel ul { list-style: none; margin: 0; padding: 0; }
+#agent-panel li { margin: 2px 0; }
+#agent-panel button { font: inherit; padding: 2px 8px; background: #1f3c7a; color: #fff; border: 1px solid #6a8ad0; border-radius: 4px; cursor: pointer; text-align: left; }
+#agent-panel button:disabled { background: #222a3a; color: #889; border-color: #445; cursor: not-allowed; }
+#agent-panel .why { color: #aab; font-size: 12px; }
+#agent-panel .human { color: #ffb347; font-weight: bold; }
+#agent-panel .agent-signal { position: sticky; top: -8px; background: #13234a; padding: 6px 8px; font-weight: bold; border: 1px solid #3a5a9a; z-index: 1; }
+#agent-panel.full .agent-group { display: inline-block; vertical-align: top; min-width: 260px; margin-right: 16px; }
+#agent-log pre { max-height: 360px; overflow: auto; }
+#agent-events time { color: #9cc8ff; }
