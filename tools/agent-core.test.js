@@ -231,6 +231,21 @@ test('turn summary uses the balance once and reports the destination', () => {
   assert.deepEqual(A.bundle(b, a, []).summary, ['돈 ₽2563 → ₽2589', '위치 (6,5) · 턴 13']);
 });
 
+test('escape and blast tooltips explain use without changing item actions', () => {
+  const s = snap({ bag: [
+    { slot: 0, name: '탈출구슬', use: 'escape' },
+    { slot: 1, name: '폭발씨', use: 'blast' },
+  ] });
+  assert.match(A.itemHint('escape'), /탈출하기 전에 적이 행동할 수 있다/);
+  assert.match(A.itemHint('blast'), /바라보는 방향.*1칸.*60.*대각선.*습기.*던지면 폭발하지 않는다/);
+  assert.equal(A.itemHint('heal'), '');
+  const actions = A.stateJson(s).actions.filter(a => ['use', 'throw'].includes(a.act.t));
+  assert.deepEqual(actions, [
+    { label: '사용: 탈출구슬', act: { t: 'use', slot: 0 } },
+    { label: '사용: 폭발씨', act: { t: 'use', slot: 1 } },
+  ]);
+});
+
 test('grouped item use retains native slots and refreshes after consuming one', () => {
   const s = snap({ bag: [
     { slot: 0, name: '오렌열매', n: 1, desc: '', use: 'heal', held: false, holdBlock: null },
@@ -291,11 +306,54 @@ test('enemy IDs agree across sorting, targets and turn summaries', () => {
   assert.match(A.bundle(s, after, []).summary.join(' '), /E1 꼬렛 HP 12 → 11/);
 });
 
+test('a visible defeat identifies only that spawn, even when another identical foe vanishes', () => {
+  const before = snap(), after = snap({ mons: [] });
+  before.mons[1].name = before.mons[0].name;
+  const event = { text: 'E2 꼬렛을 쓰러뜨렸다!', defeated: { id: 2, name: '꼬렛' } };
+  const result = A.bundle(before, after, [event]);
+  assert.deepEqual(result.lines, [event.text]);
+  assert.deepEqual(result.summary, ['E2 꼬렛: 쓰러뜨림', 'E1 꼬렛: 보이지 않게 됨 (결과 불명)']);
+  const again = A.bundle(after, snap({ mons: [before.mons[0]] }), []);
+  assert.match(again.summary.join(' '), /새로 보인 적.*꼬렛 E1/);
+  const unconfirmed = A.bundle(before, after, [{ text: event.text }]);
+  assert.ok(unconfirmed.summary.every(line => line.includes('결과 불명')));
+});
+
+test('dialogs label the completed result independently of the current turn signal', () => {
+  const result = { turn: 12, label: '대기' };
+  const modal = { title: '가방' };
+  assert.equal(A.bundleTitle(result, modal), '마지막 완료 턴 12 · 대기');
+  assert.match(A.signal({ inDungeon: true, turn: 13, modal }), /턴 13: 창 응답 대기/);
+  assert.equal(A.bundleTitle(result, null), '이번 턴 묶음: 대기 (턴 12)');
+});
+
+test('status names only confirmed moves and reports even a zero-turn automatic command', () => {
+  const s = snap({ learnedMoves: [], lastAuto: null });
+  const status = () => A.statusLines(s).join(' ');
+  assert.doesNotMatch(status(), /새로 배운 기술|직전 자동 행동/);
+  s.learnedMoves = ['메탈클로', '전광석화'];
+  s.lastAuto = { kind: 'explore', turns: 0 };
+  assert.match(status(), /새로 배운 기술: 메탈클로, 전광석화/);
+  assert.match(status(), /직전 자동 행동: 탐색 · 0턴/);
+  assert.deepEqual(A.stateJson(s).learnedMoves, s.learnedMoves);
+  assert.deepEqual(A.stateJson(s).lastAuto, s.lastAuto);
+});
+
 test('English labels, readiness and warnings retain the same action keys and targets', () => {
   const source = require('node:fs').readFileSync(require.resolve('../js/agent-core.js'), 'utf8');
   const en = require('node:vm').runInNewContext(source + '\nAgentCore;', { L: (ko, english) => english });
   const s = snap();
   assert.equal(en.dirName(2), 'east');
+  assert.equal(en.bundleTitle({ turn: 4, label: 'Wait' }, {}), 'Last completed turn 4 · Wait');
+  assert.match(en.bundle(s, snap({ mons: [] }), [{ text: '', defeated: { id: 1, name: 'Rattata' } }]).summary.join(' '),
+    /E1 Rattata: Defeated.*E2 .*outcome unknown/);
+  for (const n of [0, 1, 5]) {
+    const lines = en.statusLines(snap({ learnedMoves: ['Metal Claw'], lastAuto: { kind: 'rest', turns: n } }));
+    assert.ok(lines.includes('Newly learned: Metal Claw'));
+    assert.ok(lines.includes(`Last auto action: rest · ${n} ${n === 1 ? 'turn' : 'turns'}`));
+  }
+  assert.match(en.itemHint('escape'), /Enemies can act before you escape/);
+  assert.match(en.itemHint('blast'), /60 fixed damage.*1 tile.*direction you face.*diagonals.*Damp.*Throwing.*no explosion/);
   assert.equal(en.signal({ inDungeon: true, idle: true, turn: 9 }), 'Turn 9 complete, waiting for input');
   assert.match(en.statusLines(s).join(' '), /facing east.*Weather and terrain: Clear/);
   assert.match(en.safetyStop(safe(), safe({ status: 'psn' })), /Poisoned.*no visible enemies/);

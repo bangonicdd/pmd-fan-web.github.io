@@ -13,6 +13,7 @@ const AgentView = (() => {
   const fullLog = [];
   let logN = 0, logMark = 0, logRun = null, logFloor = null;
   let lastBundle = null, lastResult = '', renderKey = '', panel = null;
+  let learnedMoves = [];
 
   // ── 처음 화면 버튼 (보통 화면에도 하나 생긴다) ──
   function titleButton() {
@@ -67,6 +68,7 @@ const AgentView = (() => {
   }
   function view() {
     const top = UI.top(), snap = Dungeon.floor ? D().snapshot() : null;
+    if (snap) snap.learnedMoves = [...learnedMoves];
     const modal = top ? {
       title: AgentCore.plain(top.box.querySelector('.modal-title')?.textContent || ''),
       body: AgentCore.plain(top.box.querySelector('.modal-body')?.innerText || top.box.querySelector('.modal-body')?.textContent || ''),
@@ -148,7 +150,10 @@ const AgentView = (() => {
   }
   function recordTurn(before, action) {
     const start = fullLog.length, label = turnLabel(before, action);
+    const previousMoves = learnedMoves.length;
     return after => {
+      // Replacement choices arrive between turns. Keep them until another turn completes.
+      learnedMoves = learnedMoves.slice(previousMoves);
       // The native counter advances partway through resolution. Stamp the
       // entire group only after the last status effect has been applied.
       const entries = fullLog.splice(start);
@@ -167,7 +172,7 @@ const AgentView = (() => {
   // ── 그리기 ──
   const block = (id, title, inner) => `<section class="agent-block" id="agent-${id}"><h2>${esc(title)}</h2>${inner}</section>`;
   const pre = lines => `<pre>${esc(lines.join('\n'))}</pre>`;
-  function actButtons(acts) {
+  function actButtons(acts, bag) {
     const groups = [], pickers = new Map();
     for (const a of acts) {
       if (a.picker) {
@@ -178,7 +183,11 @@ const AgentView = (() => {
       if (!g) groups.push(g = { name: a.group, list: [] });
       g.list.push(a);
     }
-    const button = a => `<button type="button" data-agent-act="${esc(JSON.stringify(a.act))}"${a.disabled ? ' disabled' : ''}>${esc(a.label)}</button>${a.disabled ? ` <span class="why">${L('못 함', 'Unavailable')}: ${esc(a.why)}</span>` : ''}`;
+    function button(a) {
+      const hint = a.act.t === 'use' && AgentCore.itemHint(bag[a.act.slot].use);
+      const tooltip = hint ? ` title="${esc(hint)}" aria-description="${esc(hint)}"` : '';
+      return `<button type="button" data-agent-act="${esc(JSON.stringify(a.act))}"${tooltip}${a.disabled ? ' disabled' : ''}>${esc(a.label)}</button>${a.disabled ? ` <span class="why">${L('못 함', 'Unavailable')}: ${esc(a.why)}</span>` : ''}`;
+    }
     function row(a) {
       if (!a.picker) return `<li>${button(a)}</li>`;
       return `<li><details><summary>${esc(a.picker)}</summary>${pickers.get(a.picker).map(button).join(' ')}</details></li>`;
@@ -232,9 +241,9 @@ const AgentView = (() => {
       else if (v.auto) actHtml = `<p>${L(`자동 행동(${esc(AgentCore.autoName(v.auto))}) 중이다. 안전 멈춤: HP 40% 이하, 새 상태이상, 새 적, 가까운 잠든 적.`,
         `Automatic play (${esc(v.auto)}). Stops at ≤40% HP, a new condition, a new enemy or a nearby sleeper.`)}</p><button type="button" data-agent-act='{"t":"stop"}'>${L('자동 행동 멈추기', 'Stop automatic play')}</button>`;
       else if (!v.idle) actHtml = `<p>${L('처리 중이다. 지금 누르면 거절된다.', 'Processing. Input unavailable.')}</p>`;
-      else actHtml = actButtons(acts);
+      else actHtml = actButtons(acts, s.bag);
       parts.push(block('actions', L('4. 할 수 있는 행동', '4. Actions'), actHtml));
-      if (lastBundle) parts.push(block('bundle', L(`이번 턴 묶음: ${lastBundle.label} (턴 ${lastBundle.turn})`, `Result: ${lastBundle.label} (turn ${lastBundle.turn})`),
+      if (lastBundle) parts.push(block('bundle', AgentCore.bundleTitle(lastBundle, v.modal),
         pre([...lastBundle.lines.map(t => `· ${t}`), ...(lastBundle.summary.length ? [L('요약:', 'Summary:'), ...lastBundle.summary.map(t => `  ${t}`)] : [])])));
       parts.push(block('log', L('5. 로그 (전부, 턴 번호 · ▼ 아래가 마지막 입력 이후)', '5. Full log by turn (▼ since last input)'), pre(AgentCore.logLines(fullLog, logMark))));
       parts.push(eventsBlock());
@@ -302,7 +311,7 @@ const AgentView = (() => {
       perform(act);
     });
     Dungeon.agent.setTurnHook(recordTurn);
-    Dungeon.agent.setLogHook(e => {
+    Dungeon.agent.setLogHook((e, detail) => {
       if (logRun !== Dungeon.run) {
         fullLog.length = logN = logMark = 0;
         logRun = Dungeon.run;
@@ -311,12 +320,14 @@ const AgentView = (() => {
       if (logFloor !== Dungeon.floor) {
         logFloor = Dungeon.floor;
         lastBundle = null;
+        learnedMoves = [];
         const st = logFloor.stairs;
         const known = st && !logFloor.stairsHidden && logFloor.explored[st.y * logFloor.w + st.x];
         const text = known ? `${L('새 지도, 계단', 'New map, stairs')} (${st.x},${st.y})` : L('새 지도, 계단 위치 모름', 'New map, stairs unknown');
         fullLog.push({ text, turn: 0, floor: e.floor, n: logN++ });
       }
-      fullLog.push({ text: AgentCore.plain(e.text), turn: e.turn, floor: e.floor, n: logN++ });
+      if (detail?.learned) learnedMoves.push(detail.learned);
+      fullLog.push({ text: AgentCore.plain(e.text), turn: e.turn, floor: e.floor, n: logN++, defeated: detail?.defeated });
     });
     Dungeon.agent.setAutoGuard(a => AgentCore.safetyStop(a.agentBase, Dungeon.agent.safety()));
     setInterval(() => render(false), 120);

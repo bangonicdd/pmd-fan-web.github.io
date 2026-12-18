@@ -32,11 +32,11 @@ const Dungeon = (() => {
 
   // cls: 로그 색 구분 (super 효과가 굉장함 / weak 효과가 별로)
   // turn·floor: AI·텍스트 모드의 턴 번호 로그용 (보통 화면은 쓰지 않는다)
-  function log(text, at, cls) {
+  function log(text, at, cls, detail) {
     const e = { text, at: at ?? Math.max(T.cursor, now()), cls, turn: D ? D.turn : 0, floor: run ? run.floor : 0 };
     LOG.push(e);
     if (LOG.length > 300) LOG.shift();
-    if (logHook) logHook(e);
+    if (logHook) logHook(e, detail);
   }
 
   // ───────────────────────── 맵 생성 ─────────────────────────
@@ -1355,7 +1355,9 @@ const Dungeon = (() => {
     S.sketched = S.sketched || {}; S.sketched[key] = [...(S.sketched[key] || []), mid];
     if (S.roster[key]) S.roster[key].tms = [...new Set([...(S.roster[key].tms || []), mid])];
     Sound.play('levelup', at);
-    log(L(`✏️ ${jo(nm(user), '은')} ${jo(DATA.moves[mid].n, '을')} 스케치했다! (마을의 기술 설정에서도 언제든 넣을 수 있다)`, `✏️ ${nm(user)} sketched ${DATA.moves[mid].n}! (You can also set it any time in town's move settings)`), at);
+    const name = DATA.moves[mid].n;
+    log(L(`✏️ ${jo(nm(user), '은')} ${jo(name, '을')} 스케치했다! (마을의 기술 설정에서도 언제든 넣을 수 있다)`, `✏️ ${nm(user)} sketched ${name}! (You can also set it any time in town's move settings)`),
+      at, undefined, user.player && user.moves.includes(mv) ? { learned: name } : null);
     Game.persist();
   }
   function setFlinch(c, at) {
@@ -1639,7 +1641,11 @@ const Dungeon = (() => {
     D.mons = D.mons.filter(m => m !== c);
     D.corpses.push(c);
     if (c.item) { landItem(c.x, c.y, c.item, 1, at, false); c.item = null; }   // 쓰러진 적이 들고 있던 물건: 자동 탐색이 주우러 간다
-    if (seen(c) || src === P()) log(L(`${jo(nm(c), '을')} 쓰러뜨렸다!`, `Defeated ${nm(c)}!`), at);
+    if (seen(c) || src === P()) {
+      // A blind hit can produce a log line without revealing the enemy's ID.
+      const detail = logHook && seen(c) && hostileTo(P(), c) ? { defeated: { id: agentId(c), name: creatureName(c) } } : null;
+      log(L(`${jo(nm(c), '을')} 쓰러뜨렸다!`, `Defeated ${nm(c)}!`), at, undefined, detail);
+    }
     if (src && src.hp > 0) {
       const sa = abilityOf(src);
       if (sa.onKO) statChange(src, sa.onKO === 'best' ? (src.atk >= src.spa ? 2 : 4) : sa.onKO === 'spa' ? 4 : 2, 1, at, src);
@@ -1699,8 +1705,11 @@ const Dungeon = (() => {
       setFace('Joyous', 2500);
       for (const mid of learnedAtAll(p.sp, p.lv, p.selForm, D.learnFrom)) {
         if (p.moves.some(m => m.id === mid)) continue;
-        if (p.moves.length < 4) { p.moves.push(newMove(p, mid)); log(L(`${jo(DATA.moves[mid].n, '을')} 배웠다!`, `Learned ${DATA.moves[mid].n}!`), at); }
-        else D.learnQueue.push(mid);
+        if (p.moves.length < 4) {
+          p.moves.push(newMove(p, mid));
+          const name = DATA.moves[mid].n;
+          log(L(`${jo(name, '을')} 배웠다!`, `Learned ${name}!`), at, undefined, { learned: name });
+        } else D.learnQueue.push(mid);
       }
     }
   }
@@ -2260,9 +2269,13 @@ const Dungeon = (() => {
     if (!D || D.dead || busy() || UI.isOpen()) return false;
     if (!turnHook) return resolveAction(action);
     // Capture each native turn, including individual automatic steps.
+    const automatic = !!D.auto; // A safety stop can clear D.auto during resolution.
     const finish = turnHook(agentSnapshot(), action);
     const result = resolveAction(action);
-    if (result && D && run) finish(agentSnapshot());
+    if (result && D && run) {
+      if (!automatic) agentAuto = null;
+      finish(agentSnapshot());
+    }
     return result;
   }
 
@@ -2907,8 +2920,8 @@ const Dungeon = (() => {
       title: `${L('새 기술', 'New move')}: ${esc(mv.n)}`,
       html: `${moveDetailHtml(mid)}<p>${L('기술을 4개 알고 있다. 잊을 기술을 고르세요.', 'You already know 4 moves. Pick one to forget.')}</p>`,
       choices: [...p.moves.map((m, i) => ({ label: moveLine(m.id, m.pp, m.max), sub: esc(DATA.moves[m.id].d || moveEffects(m.id).join(' ')), fn: () => {
-        log(L(`${jo(DATA.moves[m.id].n, '을')} 잊고 ${jo(mv.n, '을')} 배웠다!`, `Forgot ${DATA.moves[m.id].n} and learned ${mv.n}!`), now());
         p.moves[i] = newMove(p, mid);
+        log(L(`${jo(DATA.moves[m.id].n, '을')} 잊고 ${jo(mv.n, '을')} 배웠다!`, `Forgot ${DATA.moves[m.id].n} and learned ${mv.n}!`), now(), undefined, { learned: mv.n });
       } })), { label: L(`${esc(jo(mv.n, '을'))} 배우지 않는다`, `Don't learn ${esc(mv.n)}`), fn: () => {} }],
       cancel: false,
     });
@@ -3057,8 +3070,10 @@ const Dungeon = (() => {
       Progress.add('tms'); checkLater();
       Sound.play('item', at);
       log(L(`${jo(it.n, '을')} 사용했다!`, `Used ${it.n}!`), at);
-      if (p.moves.length < 4) { p.moves.push(newMove(p, it.mv)); log(L(`${jo(nm(p), '은')} ${jo(mv.n, '을')} 배웠다!`, `${nm(p)} learned ${mv.n}!`), at); }
-      else { D.learnQueue.push(it.mv); log(L(`(지금 배우지 않아도 마을의 기술 설정에서 언제든 넣을 수 있다)`, '(Even if you skip it now, you can set it any time in town\'s move settings)'), at); }
+      if (p.moves.length < 4) {
+        p.moves.push(newMove(p, it.mv));
+        log(L(`${jo(nm(p), '은')} ${jo(mv.n, '을')} 배웠다!`, `${nm(p)} learned ${mv.n}!`), at, undefined, { learned: mv.n });
+      } else { D.learnQueue.push(it.mv); log(L(`(지금 배우지 않아도 마을의 기술 설정에서 언제든 넣을 수 있다)`, '(Even if you skip it now, you can set it any time in town\'s move settings)'), at); }
       return true;
     }
     takeFromBag(slot);
@@ -3132,6 +3147,7 @@ const Dungeon = (() => {
     return true;
   }
 
+  const itemDescription = it => (agentMode() && AgentCore.itemHint(it.use)) || it.d;
   function openBag() {
     if (!D || busy()) return;
     stopAuto();
@@ -3152,7 +3168,7 @@ const Dungeon = (() => {
         ...bag.map((b, i) => ({
         bagSlot: i,
         def: !foot && bag.length <= 1 && i === 0,
-        label: `${ITEMS[b.id].icon} ${esc(ITEMS[b.id].n)}${sigTag(b.id)}${b.n > 1 ? ' ×' + b.n : ''}`, sub: esc(ITEMS[b.id].d),
+        label: `${ITEMS[b.id].icon} ${esc(ITEMS[b.id].n)}${sigTag(b.id)}${b.n > 1 ? ' ×' + b.n : ''}`, sub: esc(itemDescription(ITEMS[b.id])),
         fn: () => itemMenu(i),
       }))],
     });
@@ -3171,7 +3187,7 @@ const Dungeon = (() => {
     const it = footItem(); if (!it) return openBag();
     const I = ITEMS[it.id];
     UI.open({
-      title: `👣 ${L('발밑', 'Underfoot')}: ${I.icon} ${esc(I.n)}${it.n > 1 ? ' ×' + it.n : ''}`, html: `<p>${esc(I.d)}</p>`,
+      title: `👣 ${L('발밑', 'Underfoot')}: ${I.icon} ${esc(I.n)}${it.n > 1 ? ' ×' + it.n : ''}`, html: `<p>${esc(itemDescription(I))}</p>`,
       choices: [
         ...(I.use && I.use !== 'none' ? [{ label: L('사용한다', 'Use'), fn: () => I.use !== 'ppOne' ? act({ t: 'foot', mode: 'use' }) : UI.open({
           title: `${I.icon} ${esc(I.n)} — ${L('PP를 회복할 기술', 'Move to restore PP')}`,
@@ -3378,7 +3394,7 @@ const Dungeon = (() => {
     } });
     ch.push({ label: L('내려놓는다', 'Put down') + (agentMode() && it.stack ? ` ×${b.n || 1}` : ''), fn: () => act({ t: 'item', slot: i, mode: 'drop' }) });
     ch.push({ label: L('돌아간다', 'Back'), fn: openBag });
-    UI.open({ title: `${it.icon} ${esc(it.n)}`, html: `<p>${esc(it.d)}</p>`, choices: ch, cancel: openBag });
+    UI.open({ title: `${it.icon} ${esc(it.n)}`, html: `<p>${esc(itemDescription(it))}</p>`, choices: ch, cancel: openBag });
   }
 
   // ───────────────────────── 자동 행동 (돌죽 스타일) ─────────────────────────
@@ -3392,13 +3408,17 @@ const Dungeon = (() => {
       extra = { ...extra, agent: true, agentBase: agentSafety() };
     }
     const foesNow = () => agent ? engageable().filter(f => f.status !== 'slp') : engageable();
+    const command = agent && (kind === 'rest' || kind === 'explore') ? { kind, start: run.turns || 0 } : null;
     if ((kind === 'explore' && foesNow().length) || (agent && kind === 'fight')) {
       autoFight(agent ? { skipSleep: true } : undefined);
+      // Exploration can resolve immediately as one fight without setting D.auto.
+      if (command && run.turns > command.start) agentAuto = command;
       return;
     }
     if (kind !== 'fight' && (kind === 'rest' ? hostilesVisible() : foesNow()).length) { log(L('근처에 적이 있어서 할 수 없다!', "Can't do that with enemies nearby!"), now()); return; }
     if (kind === 'rest' && P().hp >= P().maxhp && !P().status) { log(L('휴식할 필요가 없다.', 'No need to rest.'), now()); return; }
     D.auto = { kind, hp: P().hp, n: 0, ...extra };
+    if (agent) agentAuto = command;
   }
   function stopAuto(msg) {
     if (!D || !D.auto) return;
@@ -4775,6 +4795,7 @@ const Dungeon = (() => {
   // 글로 옮기기·행동 목록·안전 멈춤 규칙은 js/agent-core.js (Node에서 시험할 수 있게 따로)
   // Each spawn is a distinct object, even when its species and position match a past foe.
   const agentIds = new WeakMap();
+  let agentAuto = null;
   let agentSeq = 0;
   const agentId = c => { if (!agentIds.has(c)) agentIds.set(c, ++agentSeq); return agentIds.get(c); };
   const agentIdle = () => !!(D && run && !D.dead && !busy() && !UI.isOpen() && !D.prompts.length && !D.auto);
@@ -4847,6 +4868,7 @@ const Dungeon = (() => {
     const snapshot = {
       dungeon: { id: D.dg.id, name: D.dg.n, floors: D.dg.floors, endless: !!D.dg.endless }, floor: run.floor, hard: !!run.hard,
       turn: D.turn, turns: run.turns || 0, idle: agentIdle(), busy: busy(), auto: D.auto ? D.auto.kind : null, dead: !!D.dead,
+      lastAuto: agentAuto && (!D.auto || D.dead) ? { kind: agentAuto.kind, turns: (run.turns || 0) - agentAuto.start } : null,
       weather: wx ? WEATHERS[wx].n : D.weather ? L('효과 무효', 'Suppressed') : L('맑음', 'Clear'),
       terrain: D.terrain && TERRAINS[D.terrain] ? TERRAINS[D.terrain].n : null,
       me: {
@@ -4890,7 +4912,7 @@ const Dungeon = (() => {
       }),
       bag: run.bag.map((b, i) => {
         const it = ITEMS[b.id] || { n: String(b.id) };
-        return { slot: i, id: b.id, name: it.n, n: b.n || 1, desc: it.d || '', use: it.use && it.use !== 'none' ? it.use : null, throwable: !!it.throw, held: !!it.held, holdBlock: it.held ? heldBlockReason(p.baseAbility ?? p.ability, b.id) || null : null };
+        return { slot: i, id: b.id, name: it.n, n: b.n || 1, desc: itemDescription(it) || '', use: it.use && it.use !== 'none' ? it.use : null, throwable: !!it.throw, held: !!it.held, holdBlock: it.held ? heldBlockReason(p.baseAbility ?? p.ability, b.id) || null : null };
       }),
       bagMax: bagMax(),
       settings: { noBumpAttack: !!Game.save.settings.noBumpAttack },
@@ -4961,6 +4983,7 @@ const Dungeon = (() => {
   };
 
   function enter(r) {
+    agentAuto = null;
     ROGUE_LEARNER = r.mode === 'rogue' ? (r.p.rsp || r.p.sp) : null;   // 로그라이크: 들어간 포켓몬이 배울 수 있는 기술머신만 나온다
     updateKeyHints();
     run = r; LOG.length = 0; hudCache = logCache = moveCache = quickCache = '';

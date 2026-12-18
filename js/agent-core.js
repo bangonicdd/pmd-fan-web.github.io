@@ -49,8 +49,10 @@ const AgentCore = (() => {
     return [
       `${tr('던전', 'Dungeon')}: ${s.dungeon.name} ${floorText(s.floor)}${s.dungeon.endless ? '' : ' / ' + floorText(s.dungeon.floors)}${s.hard ? tr(' (어려움)', ' (Hard)') : ''}`,
       tr(`턴: ${s.turn} (이 탐험 전체 ${s.turns})`, `Turn: ${s.turn} (${s.turns} this run)`),
+      ...(s.lastAuto ? [`${tr('직전 자동 행동', 'Last auto action')}: ${autoName(s.lastAuto.kind)} · ${turns(s.lastAuto.turns)}`] : []),
       `${tr('나', 'You')}: ${me.name} Lv${me.lv}, ${tr('좌표', 'position')} (${me.x},${me.y}), ${tr('바라보는 쪽', 'facing')} ${dirName(me.dir)} ${DIR_ARROWS[me.dir]}`,
       `${hpText(me)} (${pct(me.hp, me.maxhp)}%), ${tr('배고픔', 'Belly')} ${me.belly}/${me.bellyMax}${me.exp ? ' · ' + expText(me.exp) : ''}`,
+      ...(s.learnedMoves?.length ? [`${tr('새로 배운 기술', 'Newly learned')}: ${s.learnedMoves.join(', ')}`] : []),
       `${tr('상태', 'Status')}: ${fx.join(', ') || none}${stages.length ? tr(' · 능력 변화 ', ' · Stat changes ') + stages.join(', ') : ''}`,
       `${tr('지닌 물건', 'Held item')}: ${me.held || none} · ${tr('가방', 'Bag')} ${s.bag.length}/${s.bagMax}`,
       `${tr('돈', 'Money')}: ₽${s.money}${s.runMoney ? ` (${tr('이번 탐험', 'this run')} +${s.runMoney})` : ''}`,
@@ -131,6 +133,14 @@ const AgentCore = (() => {
       if (!group.drops.some(d => d.n === n)) group.drops.push({ slot, n });
     });
     return [...groups.values()];
+  }
+
+  function itemHint(use) {
+    if (use === 'escape') return tr('가방을 유지한 채 던전에서 탈출한다. 탈출하기 전에 적이 행동할 수 있다.',
+      'Escape the dungeon and keep your bag. Enemies can act before you escape.');
+    if (use === 'blast') return tr('사용하면 바라보는 방향으로 1칸 앞의 적에게 고정 피해 60을 준다(대각선 포함). 습기로 막을 수 있다. 던지면 폭발하지 않는다.',
+      'Use to deal 60 fixed damage to the enemy 1 tile ahead in the direction you face, including diagonals. Damp blocks the blast. Throwing the seed causes no explosion.');
+    return '';
   }
 
   // ── 할 수 있는 행동 ── { group, label, act, disabled, why }
@@ -247,6 +257,10 @@ const AgentCore = (() => {
   }
 
   // ── 턴 묶음 ── 입력 전후 상태를 견주어 내 행동·적 행동·데미지·새 상태를 한데 모은다
+  function bundleTitle({ label, turn }, modal) {
+    return modal ? tr(`마지막 완료 턴 ${turn} · ${label}`, `Last completed turn ${turn} · ${label}`)
+      : tr(`이번 턴 묶음: ${label} (턴 ${turn})`, `Result: ${label} (turn ${turn})`);
+  }
   function bundle(before, after, entries) {
     const lines = entries.map(e => e.text);
     const sum = [];
@@ -266,7 +280,12 @@ const AgentCore = (() => {
         if (m.status !== o.status && m.status) sum.push(`${m.hostile ? targetName(m) : m.name}: ${statusText(m)}`);
         prev.delete(m.id);
       }
-      for (const o of prev.values()) if (o.hostile) sum.push(`E${o.id} ${o.name}: ${tr('보이지 않게 됨 (쓰러졌거나 시야 밖)', 'no longer visible (defeated or out of sight)')}`);
+      for (const { defeated } of entries) {
+        if (!defeated) continue;
+        prev.delete(defeated.id);
+        sum.push(`E${defeated.id} ${defeated.name}: ${tr('쓰러뜨림', 'Defeated')}`);
+      }
+      for (const o of prev.values()) if (o.hostile) sum.push(`E${o.id} ${o.name}: ${tr('보이지 않게 됨 (결과 불명)', 'no longer visible (outcome unknown)')}`);
     }
     if (after.money !== before.money) sum.push(`${tr('돈', 'Money')} ₽${before.money} → ₽${after.money}`);
     if (before.me.x !== after.me.x || before.me.y !== after.me.y) sum.push(`${tr('위치', 'Position')} (${after.me.x},${after.me.y}) · ${tr('턴', 'Turn')} ${after.turn}`);
@@ -320,7 +339,7 @@ const AgentCore = (() => {
     return { ...s, actions: (acts || actions(s)).filter(a => !a.disabled).map(a => ({ label: a.label, act: a.act })) };
   }
 
-  return { accountText, autoName, groupItems, DIR_NAMES, DIR_ARROWS, SAFE_HP, SLEEP_NEAR, dirName, relText, statusLines, mapLines, stairsLine, nearbyLines, monLine, actions, safetyStop, autoBlock, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
+  return { accountText, autoName, groupItems, itemHint, DIR_NAMES, DIR_ARROWS, SAFE_HP, SLEEP_NEAR, dirName, relText, statusLines, mapLines, stairsLine, nearbyLines, monLine, actions, safetyStop, autoBlock, bundleTitle, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = AgentCore;
