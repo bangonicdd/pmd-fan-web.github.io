@@ -73,6 +73,12 @@ const UI = (() => {
   function key(e) {
     const m = stack[stack.length - 1];
     if (!m) return false;
+    // Text mode only activates an explicitly focused button. Never accept a remembered choice.
+    if (window.AGENT_MODE && (e.ctrlKey || e.metaKey || e.altKey || e.code === 'Tab')) return true;
+    if (window.AGENT_MODE && ['Enter', 'NumpadEnter', 'Space', 'KeyZ'].includes(e.code)) {
+      if (!e.target?.closest?.('button') && e.target?.tagName !== 'INPUT') e.preventDefault();
+      return true;
+    }
     if (e.target && e.target.tagName === 'INPUT') {
       if (e.code === 'Escape') { e.preventDefault(); if (m.opts.cancel !== false) cancel(m); }
       return true;

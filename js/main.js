@@ -795,6 +795,7 @@ const Game = (() => {
   }
 
   function show(id) {
+    if (window.AGENT_MODE && id === 'town-screen') tab = null;
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === id));
     if (id !== 'town-screen') TownScene.stop();   // 마을 풍경은 마을에서만 그린다
   }
@@ -824,6 +825,7 @@ const Game = (() => {
     initPWA();
     Dungeon.init();
     save = load();
+    if (window.AGENT_MODE) AgentTown.checkImport(save);
     if (save) fitFloors(save);
     if (Tiles.CUSTOM && save && save.settings.useTileset === true) Tiles.probe();   // 타일셋을 켠 경우만 미리 확인 (끄면 tiles/ 요청도 하지 않는다)
     if (save && !newerSave) persist();
@@ -1231,7 +1233,10 @@ const Game = (() => {
     const det = document.querySelector('#char-card .cc-more'); det.ontoggle = () => { ccOpen = det.open; };
     document.querySelectorAll('#town-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
     const el = document.getElementById('tab-content');
-    el.innerHTML = hostBar(tab) + ({ dungeon: tabDungeon, mission: tabMission, shop: tabShop, exchange: tabExchange, storage: tabStorage, bag: tabBag, char: tabChar, mons: tabMons, dex: Dex.render, ach: Progress.renderAch, info: tabInfo })[tab]();
+    const pageList = window.AGENT_MODE && (tab === 'shop' || tab === 'ach');
+    const focus = pageList && sameTab && el.contains(document.activeElement) ? document.activeElement.dataset : null;
+    el.innerHTML = tab === null ? '' : hostBar(tab) + ({ dungeon: tabDungeon, mission: tabMission, shop: tabShop, exchange: tabExchange, storage: tabStorage, bag: tabBag, char: tabChar, mons: tabMons, dex: Dex.render, ach: Progress.renderAch, info: tabInfo })[tab]();
+    if (pageList) AgentView.pageTown(el, tab, focus);
     if (tab === 'dex') Dex.wire(el);
     if (sameTab) { el.querySelectorAll('.store-list').forEach((e, i) => { if (keepLists[i]) e.scrollTop = keepLists[i]; }); if (Math.abs(window.scrollY - keepY) > 1) window.scrollTo(0, keepY); }
     if (!sameTab) el.style.paddingBottom = '';
@@ -2192,11 +2197,25 @@ const Game = (() => {
   // 이상한사탕: 마을에서도 리더나 동료의 레벨을 1 올린다 (새로 배우는 기술은 빈 칸에, 나머지는 기술 설정에서)
   let m0 = null;   // 이상한사탕 개수 칸
   // 개수 고르기 창: 1~most, 결과 문구 (sum(c)). 그만두면 0
-  function askCount(title, html, most, sum) {
+  function askCount(title, html, most, sum, perUnit) {
     let inp = null;
     return new Promise(res => UI.open({ title: esc(title), html: html + `<div class="row"><input type="number" class="cnt-n" min="1" max="${most}" value="1" style="width:6em"> ${most >= 10 ? '<button class="btn sm ghost" data-cn="10">10</button> ' : ''}<button class="btn sm ghost" data-cn="${most}">${L('최대', 'Max')} ${most}</button> <span class="grow dim cnt-sum">${sum(1)}</span></div>`,
-      onOpen: box => { inp = box.querySelector('.cnt-n'); const out = box.querySelector('.cnt-sum'), val = () => clamp(Math.floor(+inp.value) || 1, 1, most), upd = () => { out.textContent = sum(val()); };
-        inp.oninput = upd; box.querySelectorAll('[data-cn]').forEach(b => b.onclick = () => { inp.value = Math.min(most, +b.dataset.cn); upd(); }); setTimeout(() => inp.select(), 50); },
+      perUnit,
+      onOpen: (box, m) => {
+        inp = box.querySelector('.cnt-n');
+        const out = box.querySelector('.cnt-sum');
+        const upd = () => {
+          if (window.AGENT_MODE && perUnit) {
+            const invalid = !inp.value || !inp.validity.valid;
+            m.opts.choices[0].disabled = m.items[0].disabled = invalid;
+            if (invalid) { out.textContent = L(`1~${most} 사이의 정수를 입력해 주세요.`, `Enter a whole number from 1 to ${most}.`); return; }
+          }
+          out.textContent = sum(clamp(Math.floor(+inp.value) || 1, 1, most));
+        };
+        inp.oninput = upd;
+        box.querySelectorAll('[data-cn]').forEach(b => b.onclick = () => { inp.value = Math.min(most, +b.dataset.cn); upd(); });
+        setTimeout(() => { if (document.activeElement?.id !== 'agent-quantity') inp.select(); }, 50);
+      },
       choices: [{ label: L('확인', 'OK'), fn: () => res(clamp(Math.floor(+inp.value) || 1, 1, most)) }, { label: L('그만둔다', 'Cancel'), fn: () => res(0) }], cancel: () => res(0) }));
   }
   async function useCandy(sp = null) {
@@ -2404,7 +2423,7 @@ const Game = (() => {
         let k = 1;
         if (shopLeft(arg) === Infinity) {
           const most = Math.min(99, Math.floor(save.money / it.price));
-          if (most > 1) { k = await askCount(it.n, L(`<p>${it.icon} ${esc(jo(it.n, '을'))} 몇 ${n > 1 ? '묶음' : '개'} 살까요? <span class="dim">(${n > 1 ? `한 묶음 ${n}개, ` : ''}하나에 ₽${it.price})</span></p>`, `<p>How many ${n > 1 ? 'bundles of ' : ''}${it.icon} ${esc(it.n)} to buy? <span class="dim">(${n > 1 ? `${n} per bundle, ` : ''}₽${it.price} each)</span></p>`), most, c => `₽${c * it.price}${n > 1 ? ` · ${c * n}` : ''}`); if (!k) return; }
+          if (most > 1) { k = await askCount(it.n, L(`<p>${it.icon} ${esc(jo(it.n, '을'))} 몇 ${n > 1 ? '묶음' : '개'} 살까요? <span class="dim">(${n > 1 ? `한 묶음 ${n}개, ` : ''}하나에 ₽${it.price})</span></p>`, `<p>How many ${n > 1 ? 'bundles of ' : ''}${it.icon} ${esc(it.n)} to buy? <span class="dim">(${n > 1 ? `${n} per bundle, ` : ''}₽${it.price} each)</span></p>`), most, c => `₽${c * it.price}${n > 1 ? ` · ${c * n}` : ''}`, n); if (!k) return; }
         }
         let toStore = 0, got = 0;
         for (let i = 0; i < k; i++) {
@@ -2787,6 +2806,7 @@ const Game = (() => {
       <p class="warn">${L('지금 진행 중인 세이브는 이 파일로 바뀝니다.', 'Your current save will be replaced by this file.')}</p>`, L('불러온다', 'Load'), L('그만둔다', 'Cancel'));
     if (!ok) return;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(s)); } catch (e) { UI.alert(L('불러오기 실패', 'Load failed'), L('<p>브라우저에 저장할 수 없습니다.</p>', "<p>Can't save to the browser.</p>")); return; }
+    if (window.AGENT_MODE) AgentTown.rememberImport(s);
     reloadAfterReplace();
   }
   function noteShiny(sp) { save.shinySeen = save.shinySeen || {}; save.shinySeen[sp] = (save.shinySeen[sp] || 0) + 1; noteFirst('shiny', { sp }); }   // 엔딩: 처음 만난 이로치
@@ -3610,9 +3630,10 @@ const Game = (() => {
 
   // ───────────────────────── 친구 구조 (코드) ─────────────────────────
   function codeBox(title, html, code, label, then, extra = []) {
+    const copy = window.AGENT_MODE ? L('복사 (사람용)', 'Copy (for humans)') : L('복사', 'Copy');
     UI.open({
       title, wide: true,
-      html: `${html}<div class="code-box"><input class="code-text" readonly value="${code}"><button class="btn sm" data-copy>${L('복사', 'Copy')}</button></div>
+      html: `${html}<div class="code-box"><input class="code-text" readonly value="${code}"><button class="btn sm" data-copy${window.AGENT_MODE ? ' data-agent-human' : ''}>${copy}</button></div>
         <p class="dim">${L('코드는 메신저 등으로 친구에게 보내 주세요. 이 화면은 임무 탭에서 다시 볼 수 있습니다.', 'Send the code to a friend by messenger or similar. You can see this again on the Missions tab.')}</p>`,
       choices: [{ label: label || L('확인', 'OK'), fn: then || (() => {}), def: true }, ...extra], cancel: then || (() => {}),
       onOpen: box => {
@@ -4138,8 +4159,8 @@ const Game = (() => {
     persist();
     flushUpload(RETURN_GAP);   // 던전을 마치면 클라우드에 올린다 (지난 저장 뒤 10분이 안 됐으면 10분이 될 때)
     Sound.town();
-    show('town-screen');
     tab = 'dungeon';
+    show('town-screen');
     renderTown();
     const title = L({ clear: '던전 클리어!', escape: '무사히 돌아왔다', faint: '눈앞이 캄캄해졌다...', wind: '바람에 날려 쫓겨났다...', quit: '탐험을 포기했다' }, { clear: 'Dungeon cleared!', escape: 'Returned safely', faint: 'Everything went dark...', wind: 'Blown out by the wind...', quit: 'Gave up the exploration' })[outcome] || L('귀환', 'Returned');
     const face = { clear: 'Joyous', escape: 'Happy', faint: 'Crying', wind: 'Sad' }[outcome] || 'Normal';

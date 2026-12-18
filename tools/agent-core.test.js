@@ -18,7 +18,7 @@ function snap(over = {}) {
     me: { name: '피카츄', sp: 25, lv: 8, x: 5, y: 5, dir: 2, hp: 30, maxhp: 40, belly: 80, bellyMax: 100, status: null, statusName: null, statusT: 0, effects: [], bound: 0, held: null, stages: [] },
     money: 100, runMoney: 20, account: null, party: [], boss: null,
     stairs: { x: 9, y: 2, dist: 4, here: false },
-    map: { x0: 3, y0: 3, rows: ['wwwwwww', 'wfffffw', 'wfffffw', 'wfffffw', 'wwwwwww'] },
+    map: { x0: 3, y0: 3, coverage: 15.3, rows: ['wwwwwww', 'wfffffw', 'wfffffw', 'wfffffw', 'wwwwwww'] },
     mons: [
       { id: 1, name: '꼬렛', sp: 19, lv: 5, x: 6, y: 5, dx: 1, dy: 0, dist: 1, dir: 2, hp: 12, maxhp: 20, status: null, statusName: null, statusT: 0, sleeping: false, napping: false, boss: false, ally: false, npc: false, shop: false, rescue: false, outlaw: false, hostile: true, inLine: true, canHitNow: true, effects: [] },
       { id: 2, name: '구구', sp: 16, lv: 6, x: 7, y: 7, dx: 2, dy: 2, dist: 2, dir: 1, hp: 18, maxhp: 18, status: 'slp', statusName: '잠듦', statusT: 99999, sleeping: true, napping: true, boss: false, ally: false, npc: false, shop: false, rescue: false, outlaw: false, hostile: true, inLine: true, canHitNow: false, effects: [] },
@@ -29,7 +29,7 @@ function snap(over = {}) {
       { slot: 0, name: '전기쇼크', type: '전기', range: 'p', power: 40, pp: 10, max: 30, block: null, targets: [{ id: 1, name: '꼬렛', dir: 2, dist: 1 }] },
       { slot: 1, name: '울음소리', type: '노말', range: 'r', power: 0, pp: 0, max: 40, block: 'PP 없음', targets: [] },
     ],
-    bag: [{ slot: 0, name: '오렌열매', n: 1, desc: '', use: 'heal', held: false, holdBlock: null }, { slot: 1, name: '돌멩이', n: 5, desc: '', use: null, held: false, holdBlock: null }],
+    bag: [{ slot: 0, name: '오렌열매', n: 1, desc: '', use: 'heal', held: false, holdBlock: null }, { slot: 1, name: '돌멩이', n: 5, desc: '', throwable: true, use: null, held: false, holdBlock: null }],
     bagMax: 24, settings: { noBumpAttack: false },
   };
   return Object.assign(s, over);
@@ -56,9 +56,10 @@ test('상태 칸: 층·턴·좌표·HP·배고픔·돈·계정', () => {
 test('지도 칸: 나·적·잠든 적·도구·계단 기호와 좌표', () => {
   const lines = A.mapLines(snap());
   assert.equal(lines[0], '왼쪽 위 칸 = (3,3), 오른쪽 아래 칸 = (9,7)');
-  assert.equal(lines[3], '#.@E..#');   // y=5: 나 (5,5), 적 (6,5)
-  assert.equal(lines[4], '#i....#');   // y=6: 도구 (4,6)
-  assert.equal(lines[5], '####z##');   // y=7: 잠든 적 (7,7)
+  assert.equal(lines[3], 'y=05 |#.@E..#|');
+  assert.equal(lines[4], 'y=06 |#i....#|');
+  assert.equal(lines[5], 'y=07 |####z##|');
+  assert.equal(A.mapLines(snap({ map: { x0: 1, y0: 2, rows: ['uufu'] } }))[1], 'y=02 |??.?|');
   assert.ok(lines.some(l => l.includes('계단: (9,2), 거리 4')));
 });
 
@@ -115,13 +116,15 @@ test('행동: 도구 사용·던지기 대상·계단 이동', () => {
 test('행동: 자동 탐색은 HP 40% 이하면 막히고, 휴식은 적이 보이면 막힌다', () => {
   const low = snap(); low.me = { ...low.me, hp: 16 };
   assert.match(A.actions(low).find(a => a.act.t === 'explore').why, /40% 이하/);
-  assert.equal(A.actions(snap()).find(a => a.act.t === 'rest').why, '적이 보임');
+  assert.equal(A.actions(snap({ mons: [snap().mons[0]] })).find(a => a.act.t === 'rest').why, '적이 보임');
   assert.match(A.autoBlock(low, 'explore'), /40% 이하/);
-  assert.equal(A.autoBlock(low, 'rest'), null);
+  assert.match(A.autoBlock(low, 'rest'), /40% 이하/);
 });
 
 test('행동: 잠든 적만 있으면 자동 전투는 막힌다', () => {
   const s = snap(); s.mons = s.mons.filter(m => m.sleeping);
+  assert.match(A.autoBlock(s, 'fight'), /가까이 잠든 적/);
+  s.mons[0].dist = 3;
   assert.equal(A.actions(s).find(a => a.act.t === 'fight').why, '깨어 있는 적이 안 보임');
 });
 
@@ -129,11 +132,11 @@ const safe = (over = {}) => ({ hp: 40, maxhp: 40, belly: 80, status: null, effec
 test('안전 멈춤: HP 40% 이하', () => {
   assert.match(A.safetyStop(safe(), safe({ hp: 16 })), /HP 16\/40/);
   assert.equal(A.safetyStop(safe(), safe({ hp: 17 })), null);
-  assert.equal(A.safetyStop(safe({ hp: 10 }), safe({ hp: 12 }), { kind: 'rest' }), null);   // 휴식은 HP가 낮아도 계속
+  assert.match(A.safetyStop(safe({ hp: 10 }), safe({ hp: 12 })), /40% 이하/);
 });
 test('안전 멈춤: 새 상태이상·새 효과', () => {
   assert.match(A.safetyStop(safe(), safe({ status: 'psn' })), /새 상태이상: 독/);
-  assert.equal(A.safetyStop(safe({ status: 'psn' }), safe({ status: 'psn' })), null);
+  assert.match(A.safetyStop(safe({ status: 'psn' }), safe({ status: 'psn' })), /독.*보이는 적 없음/);
   assert.match(A.safetyStop(safe(), safe({ effects: ['도발'] })), /새 효과: 도발/);
 });
 test('안전 멈춤: 새 적, 가까워진 잠든 적', () => {
@@ -142,7 +145,7 @@ test('안전 멈춤: 새 적, 가까워진 잠든 적', () => {
   assert.equal(A.safetyStop(safe({ foes: [f] }), safe({ foes: [{ ...f, dist: 3 }] })), null);   // 이미 알던 적
   const z = { ...f, sleeping: true };
   assert.match(A.safetyStop(safe({ foes: [z] }), safe({ foes: [{ ...z, dist: 2 }] })), /가까이 잠든 적/);
-  assert.equal(A.safetyStop(safe({ foes: [{ ...z, dist: 2 }] }), safe({ foes: [{ ...z, dist: 1 }] })), null);   // 시작할 때 이미 가까이
+  assert.match(A.safetyStop(safe({ foes: [{ ...z, dist: 2 }] }), safe({ foes: [{ ...z, dist: 1 }] })), /가까이 잠든 적/);
 });
 test('안전 멈춤: 배고픔', () => {
   assert.match(A.safetyStop(safe({ belly: 11 }), safe({ belly: 10 })), /배고픔 10/);
@@ -179,7 +182,7 @@ test('사람 몫: 감사 편지·구조 게시판·로그인은 표시, 계단 �
 test('입력 대기 신호', () => {
   assert.equal(A.signal({ inDungeon: true, idle: true, turn: 12 }), '턴 12 완료, 입력 대기 중');
   assert.match(A.signal({ inDungeon: true, idle: false, turn: 12 }), /처리 중/);
-  assert.match(A.signal({ inDungeon: true, idle: false, auto: 'explore', turn: 3 }), /자동 행동\(explore\)/);
+  assert.match(A.signal({ inDungeon: true, idle: false, auto: 'explore', turn: 3 }), /자동 행동\(탐색\)/);
 });
 
 test('JSON: 고를 수 있는 행동만', () => {
@@ -190,14 +193,114 @@ test('JSON: 고를 수 있는 행동만', () => {
   JSON.parse(JSON.stringify(j));
 });
 
-test('행동: 같은 이름 도구가 둘이면 가방 번호를 붙여 구분한다', () => {
+test('processing, dialog and automatic play do not offer manual inputs', () => {
+  for (const busy of [true, false]) assert.deepEqual(A.stateJson(snap({ idle: false, busy })).actions, []);
+  const auto = A.stateJson(snap({ idle: false, auto: 'explore' }));
+  assert.deepEqual(auto.actions.map(a => a.act), [{ t: 'stop' }]);
+});
+
+test('all automatic inputs share the 40% cutoff and continuing hazards', () => {
+  const s = snap({ mons: [snap().mons[0]] });
+  for (const hp of [13, 16, 17]) {
+    s.me.hp = hp;
+    const offered = A.stateJson(s).actions.some(a => a.act.t === 'fight');
+    assert.equal(offered, hp > 16);
+    assert.equal(offered, !A.autoBlock(s, 'fight'));
+  }
+  s.mons = [];
+  s.me.status = 'psn';
+  for (const t of ['explore', 'fight', 'rest', 'travel']) assert.match(A.autoBlock(s, t), /독/);
+  assert.deepEqual(A.actions(s).filter(a => a.act.t === 'stairs').map(a => a.disabled), [true]);
+  assert.ok(A.stateJson(s).actions.some(a => a.act.t === 'wait'));
+  s.me.status = 'slp';
+  assert.ok(!A.stateJson(s).actions.some(a => a.act.t === 'use'));
+});
+
+test('a line can be clear for a throw but too long for a projectile', () => {
+  const s = snap(), m = s.mons[0];
+  Object.assign(m, { aligned: true, inLine: false, throwReach: true, dist: 6 });
+  assert.match(A.monLine(m), /직선 위 동.*기술 닿지 않음.*던지기 닿음/);
+  s.moves[0].rangeLabel = 'Front 2';
+  assert.match(A.actions(s).find(a => a.act.t === 'skill').label, /Front 2/);
+  assert.deepEqual(A.actions(s).filter(a => a.act.t === 'throw').map(a => a.act.slot), [1]);
+});
+
+test('turn summary uses the balance once and reports the destination', () => {
+  const b = snap({ money: 2563, runMoney: 19 }), a = snap({ money: 2589, runMoney: 45 });
+  a.me.x++; a.turn++;
+  assert.deepEqual(A.bundle(b, a, []).summary, ['돈 ₽2563 → ₽2589', '위치 (6,5) · 턴 13']);
+});
+
+test('grouped item use retains native slots and refreshes after consuming one', () => {
   const s = snap({ bag: [
     { slot: 0, name: '오렌열매', n: 1, desc: '', use: 'heal', held: false, holdBlock: null },
     { slot: 1, name: '오렌열매', n: 1, desc: '', use: 'heal', held: false, holdBlock: null },
     { slot: 2, name: '사과', n: 1, desc: '', use: 'food', held: false, holdBlock: null },
   ] });
-  const uses = A.actions(s).filter(a => a.act.t === 'use').map(a => a.label);
-  assert.ok(uses.includes('사용: 오렌열매 (가방 1번)'));
-  assert.ok(uses.includes('사용: 오렌열매 (가방 2번)'));
-  assert.ok(uses.includes('사용: 사과'));
+  const uses = () => A.stateJson(s).actions.filter(a => a.act.t === 'use');
+  assert.deepEqual(uses().map(a => a.label), ['사용: 오렌열매 ×2', '사용: 사과']);
+  assert.deepEqual(uses().map(a => a.act.slot), [0, 2]);
+  assert.match(A.statusLines(s).join(' '), /가방 3\/24/);
+  assert.equal(A.actions(s, { groupItems: false }).filter(a => a.act.t === 'use').length, 3);
+  s.bag.shift();
+  s.bag.forEach((b, i) => { b.slot = i; });
+  assert.deepEqual(uses().map(a => a.label), ['사용: 오렌열매', '사용: 사과']);
+  assert.deepEqual(uses().map(a => a.act.slot), [0, 1]);
+});
+
+test('group by item ID, keep whole-slot drop sizes and distinct PP targets', () => {
+  const s = snap(), rock = { ...s.bag[1], id: 'rock' };
+  s.bag = [5, 3, 5].map((n, slot) => ({ ...rock, n, slot }));
+  s.bag.push({ ...rock, slot: 3, id: 'other', n: 1, use: 'ppOne', throwable: false });
+  const before = structuredClone(s.bag);
+  const acts = A.actions(s);
+  assert.deepEqual(s.bag, before);
+  const throws = acts.filter(a => a.act.t === 'throw');
+  assert.equal(throws.length, 1);
+  assert.match(throws[0].picker, /×13/);
+  const drops = acts.filter(a => a.act.t === 'drop');
+  assert.deepEqual(drops.map(a => a.act.slot), [0, 1, 3]);
+  assert.match(drops[0].label, /×13 중 5개/);
+  assert.match(drops[1].label, /×13 중 3개/);
+  assert.deepEqual(acts.filter(a => a.act.t === 'use').map(a => a.act.move), [0, 1]);
+});
+
+test('clear weather, EXP variants and full-map coverage appear independently of stairs', () => {
+  const s = snap({ stairs: null });
+  s.me.exp = { have: 14, need: 60, nextLevel: 9 };
+  const status = () => A.statusLines(s).join(' ');
+  assert.match(status(), /EXP 14\/60 → Lv9/);
+  assert.match(status(), /맑음/);
+  assert.match(A.mapLines(s).join(' '), /위치 모름.*벽 포함.*15\.3%/);
+  s.weather = '비';
+  s.me.exp = { capped: true };
+  assert.match(status(), /최고 레벨.*날씨·필드: 비/);
+  s.me.exp = { disabled: true };
+  assert.match(status(), /경험치 없음/);
+  assert.doesNotMatch(status(), /undefined/);
+});
+
+test('enemy IDs agree across sorting, targets and turn summaries', () => {
+  const s = snap(), after = snap();
+  after.mons.reverse();
+  after.mons[1].hp--;
+  assert.match(A.nearbyLines(after).join(' '), /E1 꼬렛.*E2 구구/);
+  for (const t of ['move', 'attack', 'skill', 'throw']) {
+    assert.ok(A.actions(s).some(a => a.act.t === t && /꼬렛 E1/.test(a.label)));
+  }
+  assert.match(A.bundle(s, after, []).summary.join(' '), /E1 꼬렛 HP 12 → 11/);
+});
+
+test('English labels, readiness and warnings retain the same action keys and targets', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../js/agent-core.js'), 'utf8');
+  const en = require('node:vm').runInNewContext(source + '\nAgentCore;', { L: (ko, english) => english });
+  const s = snap();
+  assert.equal(en.dirName(2), 'east');
+  assert.equal(en.signal({ inDungeon: true, idle: true, turn: 9 }), 'Turn 9 complete, waiting for input');
+  assert.match(en.statusLines(s).join(' '), /facing east.*Weather and terrain: Clear/);
+  assert.match(en.safetyStop(safe(), safe({ status: 'psn' })), /Poisoned.*no visible enemies/);
+  assert.match(en.humanOnly('Rescue board', ''), /Public post/);
+  const keys = core => JSON.stringify(core.stateJson(s).actions.map(({ act: { why, ...act } }) => act));
+  assert.equal(keys(en), keys(A));
+  assert.match(en.actions(s).find(a => a.act.t === 'throw').label, /Throw: .*E1 \(east\)/);
 });

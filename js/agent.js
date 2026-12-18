@@ -8,11 +8,10 @@ const AgentView = (() => {
   const on = params.get('agent') === '1';
   window.AGENT_MODE = on;
   const EVENTS_KEY = 'pmd-agent-events', EVENTS_MAX = 200;
-  const LOG_MAX = 3000;
+
   const esc = t => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const fullLog = [];          // 이번 접속 동안의 로그 전부 (게임 로그는 300줄만 남는다)
-  let logN = 0, logMark = 0;   // logMark: 마지막 입력 때의 로그 번호
-  let pending = null;          // 입력 뒤 턴이 끝나기를 기다리는 중: { before, mark, label }
+  const fullLog = [];
+  let logN = 0, logMark = 0, logRun = null, logFloor = null;
   let lastBundle = null, lastResult = '', renderKey = '', panel = null;
 
   // ── 처음 화면 버튼 (보통 화면에도 하나 생긴다) ──
@@ -21,8 +20,8 @@ const AgentView = (() => {
     if (!box || box.querySelector('[data-agent-toggle]')) return;
     const b = document.createElement('button');
     b.className = 'btn sm ghost agent-toggle'; b.dataset.agentToggle = '1';
-    b.textContent = on ? '보통 화면으로' : 'AI·텍스트 모드';
-    b.title = on ? '그림과 연출이 있는 보통 화면으로 돌아갑니다' : 'AI가 읽기 쉬운 글 화면으로 다시 엽니다 (주소에 ?agent=1)';
+    b.textContent = on ? L('보통 화면으로', 'Standard view') : L('AI·텍스트 모드', 'AI text mode');
+    b.title = on ? L('그림과 연출이 있는 보통 화면으로 돌아갑니다', 'Return to the standard view with graphics and animations') : L('AI가 읽기 쉬운 글 화면으로 다시 엽니다 (주소에 ?agent=1)', 'Reopen in AI text mode (?agent=1)');
     b.onclick = () => { const u = new URL(location.href); if (on) u.searchParams.delete('agent'); else u.searchParams.set('agent', '1'); location.href = u.toString(); };
     box.prepend(b);
   }
@@ -30,143 +29,262 @@ const AgentView = (() => {
   // ── 사건 목록: 자리를 비운 사이 일어난 구조·편지·임무 완료 (창 제목·알림을 시각과 함께 남긴다) ──
   const EVENT_RE = /구조|감사|편지|선물|임무|의뢰|보답|도착|완료|rescue|thank|mission|gift|reward/i;
   function loadEvents() { try { return JSON.parse(localStorage.getItem(EVENTS_KEY) || '[]'); } catch (e) { return []; } }
-  function addEvent(kind, text) {
+  function addEvent(kind, text, extra) {
     text = AgentCore.plain(text).slice(0, 300);
     if (!text || !EVENT_RE.test(text)) return;
     const list = loadEvents();
-    list.push({ at: Date.now(), kind, text });
+    list.push({ at: Date.now(), kind, text, ...extra });
     while (list.length > EVENTS_MAX) list.shift();
     try { localStorage.setItem(EVENTS_KEY, JSON.stringify(list)); } catch (e) { /* 저장 공간이 없으면 이번 접속 동안만 */ }
   }
   function hookUi() {
     const open = UI.open, toast = UI.toast;
-    UI.open = opts => { try { addEvent('창', `${opts.title || ''} ${opts.html || ''}`); } catch (e) { /* 기록 실패는 게임을 막지 않는다 */ } return open(opts); };
-    UI.toast = text => { try { addEvent('알림', text); } catch (e) { /* 위와 같다 */ } return toast(text); };
+    UI.open = opts => { try { addEvent(L('창', 'Dialog'), `${opts.title || ''} ${opts.html || ''}`); } catch (e) { /* 기록 실패는 게임을 막지 않는다 */ } return open(opts); };
+    UI.toast = text => { try { addEvent(L('알림', 'Notice'), text); } catch (e) { /* 위와 같다 */ } return toast(text); };
   }
-  const timeText = at => new Date(at).toLocaleString('ko-KR', { hour12: false });
+  const timeText = at => new Date(at).toLocaleString(L('ko-KR', 'en-US'), { hour12: false });
 
   // ── 상태 읽기 ──
   const D = () => Dungeon.agent;
   const BTN_MAX = 80;   // 창 안의 버튼 (포켓몬 고르기 격자 등)은 이만큼까지 옮겨 보여 준다
   const bodyButtons = top => (top ? [...top.box.querySelectorAll('.modal-body button')].filter(b => b.style.display !== 'none') : []);
+  function dialogChoices(choices, snap) {
+    // Only collapse the mirrored bag. Native choice indices also include
+    // underfoot, held-item and sorting commands, which have no bag slot.
+    const isBag = on && snap && choices.some(c => c.bagSlot != null);
+    const items = isBag && new Map(AgentCore.groupItems(snap.bag).map(b => [b.slot, b]));
+    const rows = [];
+    choices.forEach((c, i) => {
+      let label = AgentCore.plain(c.label);
+      if (items && c.bagSlot != null) {
+        const item = items.get(c.bagSlot);
+        if (!item) return;
+        label = `${label.replace(/ ×\d+$/, '')} ×${item.n}`;
+      }
+      rows.push({ i, label, sub: AgentCore.plain(c.sub || ''), disabled: !!c.disabled });
+    });
+    return rows;
+  }
   function view() {
     const top = UI.top(), snap = Dungeon.floor ? D().snapshot() : null;
     const modal = top ? {
       title: AgentCore.plain(top.box.querySelector('.modal-title')?.textContent || ''),
       body: AgentCore.plain(top.box.querySelector('.modal-body')?.innerText || top.box.querySelector('.modal-body')?.textContent || ''),
-      choices: (top.opts.choices || []).map((c, i) => ({ i, label: AgentCore.plain(c.label), sub: AgentCore.plain(c.sub || ''), disabled: !!c.disabled })),
+      choices: dialogChoices(top.opts.choices || [], snap),
       cancel: top.opts.cancel !== false,
-      buttons: bodyButtons(top).slice(0, BTN_MAX).map((b, k) => ({ k, label: AgentCore.plain(b.textContent || b.title || b.getAttribute('aria-label') || '') || '(이름 없는 버튼)', disabled: !!b.disabled })),
+      buttons: bodyButtons(top).slice(0, BTN_MAX).map((b, k) => ({ k, label: AgentCore.plain(b.textContent || b.title || b.getAttribute('aria-label') || '') || L('(이름 없는 버튼)', '(unnamed button)'), human: b.hasAttribute('data-agent-human'), disabled: !!b.disabled || b.hasAttribute('data-agent-human') })),
       moreButtons: Math.max(0, bodyButtons(top).length - BTN_MAX),
     } : null;
     if (modal) modal.human = AgentCore.humanOnly(modal.title, `${modal.body} ${modal.choices.map(c => c.label).join(' ')}`);
-    return { snap, modal, inDungeon: !!snap, idle: snap ? snap.idle : !modal, turn: snap ? snap.turn : 0, auto: snap ? snap.auto : null, dead: snap ? snap.dead : false };
+    const town = on && !snap ? AgentTown.snapshot() : null;
+    const imported = on ? AgentTown.imported() : null;
+    const rescue = on ? AgentRescue.status(Game.save?.sos) : null;
+    if (modal && on) AgentTown.attachQuantity(top, modal);
+    return { snap, modal, town, imported, rescue, inDungeon: !!snap, idle: snap ? snap.idle : !modal, turn: snap ? snap.turn : 0, auto: snap ? snap.auto : null, dead: snap ? snap.dead : false };
   }
   const screenName = () => (document.querySelector('.screen.active')?.id || '').replace('-screen', '') || '?';
-  const SCREEN_KO = { title: '처음 화면', town: '마을', dungeon: '던전', starter: '파트너 고르기' };
+  const SCREENS = L({ title: '처음 화면', town: '마을', dungeon: '던전', starter: '파트너 고르기' },
+    { title: 'Title', town: 'Town', dungeon: 'Dungeon', starter: 'Choose a partner' });
 
   // ── 입력 ──
+  const humanReason = m => L(`사람 확인 필요: ${m.human}. 사람이 게임 창에서 직접 고른다`,
+    `Human confirmation required: ${m.human}. Choose in the game window.`);
   function perform(act) {
+    if (!act || typeof act.t !== 'string') return reject(L('잘못된 행동', 'Invalid action'));
+    if ((act.t === 'choose' && !Number.isInteger(act.i)) || (act.t === 'click' && !Number.isInteger(act.k))) return reject(L('잘못된 선택 번호', 'Invalid choice number'));
     const v = view();
+    if (act.t === 'town' || act.t === 'quantity') {
+      const result = AgentTown.perform(act, v);
+      return result.ok ? done(result.why) : reject(result.why);
+    }
     if (act.t === 'click') {   // 창 안의 버튼 (선택지 목록이 아닌 것)
-      if (!v.modal) return reject('열린 창이 없다');
+      if (!v.modal) return reject(L('열린 창이 없다', 'No open dialog'));
       const b = bodyButtons(UI.top())[act.k], c = v.modal.buttons[act.k];
-      if (!b || !c) return reject('없는 버튼이다');
-      if (b.disabled) return reject('누를 수 없는 버튼이다');
-      if (v.modal.human && AgentCore.humanChoice(c.label)) return reject(`사람 확인 필요: ${v.modal.human}. 사람이 게임 창에서 직접 누른다`);
-      begin(`창 버튼: ${c.label}`, v);
+      if (!b || !c) return reject(L('없는 버튼이다', 'No such button'));
+      if (c.human) return reject(L('사람이 게임 창에서 직접 누른다', 'Use this button in the game window yourself'));
+      if (b.disabled) return reject(L('누를 수 없는 버튼이다', 'Button unavailable'));
+      if (v.modal.human && AgentCore.humanChoice(c.label)) return reject(humanReason(v.modal));
+      logMark = logN;
       b.click();
-      return done('창 안의 버튼을 눌렀다');
+      return done(L('창 안의 버튼을 눌렀다', 'Pressed a dialog button'));
     }
     if (act.t === 'choose' || act.t === 'cancel') {
-      if (!v.modal) return reject('열린 창이 없다');
+      if (!v.modal) return reject(L('열린 창이 없다', 'No open dialog'));
       if (act.t === 'choose') {
-        const c = v.modal.choices[act.i];
-        if (!c) return reject('없는 선택지다');
-        if (c.disabled) return reject(`고를 수 없는 선택지다${c.sub ? ` (${c.sub})` : ''}`);
-        if (v.modal.human && AgentCore.humanChoice(c.label)) return reject(`사람 확인 필요: ${v.modal.human}. 사람이 게임 창에서 직접 고른다`);
+        const c = v.modal.choices.find(choice => choice.i === act.i);
+        if (!c) return reject(L('없는 선택지다', 'No such choice'));
+        if (c.disabled) return reject(`${L('고를 수 없는 선택지다', 'Choice unavailable')}${c.sub ? ` (${c.sub})` : ''}`);
+        if (v.modal.human && AgentCore.humanChoice(c.label)) return reject(humanReason(v.modal));
       }
-      begin(act.t === 'choose' ? `창 선택: ${v.modal.choices[act.i].label}` : '창 닫기', v);
+      if (act.t === 'cancel' && !v.modal.cancel) return reject(L('닫을 수 없는 창이다', 'Cannot close this dialog'));
+      logMark = logN;
       const ok = act.t === 'choose' ? UI.chooseTop(act.i) : UI.cancelTop();
-      if (!ok) { pending = null; return reject('창이 받아들이지 않았다'); }
-      return done('창에 답했다');
+      if (!ok) return reject(L('창이 받아들이지 않았다', 'Dialog input rejected'));
+      return done(L('창에 답했다', 'Answered the dialog'));
     }
-    if (!v.inDungeon) return reject('던전 밖이다 (게임 화면의 버튼을 쓴다)');
-    if (act.t !== 'stop' && !v.idle) return reject(v.modal ? '창이 열려 있다 (창의 선택지를 먼저 고른다)' : v.auto ? `자동 행동(${v.auto}) 중이다 (멈추기를 먼저)` : '앞 행동을 처리하는 중이다');
-    if (act.t === 'explore' || act.t === 'rest' || act.t === 'fight') { const why = AgentCore.autoBlock(v.snap, act.t); if (why) return reject(why); }
-    begin(labelOf(act, v.snap), v);
+    if (!v.inDungeon) return reject(L('던전 밖이다 (게임 화면의 버튼을 쓴다)', 'Outside the dungeon. Use the game controls.'));
+    if (act.t !== 'stop' && !v.idle) {
+      if (v.modal) return reject(L('창이 열려 있다 (창의 선택지를 먼저 고른다)', 'Choose a dialog option first'));
+      if (v.auto) return reject(L(`자동 행동(${AgentCore.autoName(v.auto)}) 중이다 (멈추기를 먼저)`, `Automatic play (${v.auto}) running. Stop it first.`));
+      return reject(L('앞 행동을 처리하는 중이다', 'Still processing the previous action'));
+    }
+    const mark = logN;
     const r = D().perform(act);
-    if (!r.ok) { pending = null; return reject(r.why); }
-    return done(r.noTurn ? '턴을 쓰지 않았다' : '받아들였다');
+    if (!r.ok) return reject(r.why);
+    if (act.t !== 'stop') logMark = mark;
+    return done(r.noTurn ? L('턴을 쓰지 않았다', 'No turn spent') : L('받아들였다', 'Accepted'));
   }
-  function labelOf(act, s) { const a = AgentCore.actions(s).find(x => JSON.stringify(x.act) === JSON.stringify(act)); return a ? a.label : JSON.stringify(act); }
-  function begin(label, v) { if (pending) render(true); pending = { before: v.snap, mark: logN, label }; logMark = logN; }
-  function reject(why) { lastResult = `거절: ${why}`; renderKey = ''; render(true); return { ok: false, why }; }
+  function turnLabel(s, action) {
+    const { t, slot, mode, dir } = action;
+    if (t === 'wait') return `${L('대기', 'Wait')} (${action.why || AgentCore.autoName(s.auto) || L('직접 고름', 'manual')})`;
+    if (t === 'move') return `${s.dirs[dir]?.creature?.hostile ? L('부딪혀 공격', 'Bump attack') : L('이동', 'Move')} ${AgentCore.dirName(dir)}`;
+    if (t === 'skill') return s.moves[slot]?.name || L('기술', 'Move');
+    if (t === 'attack') return `${L('공격', 'Attack')} ${AgentCore.dirName(s.me.dir)}`;
+    if (t === 'item') {
+      const verb = L({ use: '사용', throw: '던지기', drop: '내려놓기' }, { use: 'Use', throw: 'Throw', drop: 'Drop' });
+      return `${verb[mode] || mode} ${s.bag[slot]?.name || ''}`;
+    }
+    return mode || t;
+  }
+  function recordTurn(before, action) {
+    const start = fullLog.length, label = turnLabel(before, action);
+    return after => {
+      // The native counter advances partway through resolution. Stamp the
+      // entire group only after the last status effect has been applied.
+      const entries = fullLog.splice(start);
+      logN = start;
+      const result = AgentCore.bundle(before, after, entries);
+      if (!result.summary.length) result.summary.push(`(${after.me.x},${after.me.y}) · HP ${after.me.hp}/${after.me.maxhp}`);
+      lastBundle = { label, turn: after.turn, floor: after.floor, ...result };
+      for (const text of [`${before.me.name} · ${label}`, ...result.lines, ...result.summary]) {
+        fullLog.push({ text, turn: after.turn, floor: after.floor, n: logN++ });
+      }
+    };
+  }
+  function reject(why) { lastResult = `${L('거절', 'Rejected')}: ${why}`; renderKey = ''; render(true); return { ok: false, why }; }
   function done(msg) { lastResult = msg; renderKey = ''; render(true); return { ok: true, why: msg }; }
 
   // ── 그리기 ──
   const block = (id, title, inner) => `<section class="agent-block" id="agent-${id}"><h2>${esc(title)}</h2>${inner}</section>`;
   const pre = lines => `<pre>${esc(lines.join('\n'))}</pre>`;
   function actButtons(acts) {
-    const groups = [];
-    for (const a of acts) { let g = groups.find(x => x.name === a.group); if (!g) groups.push(g = { name: a.group, list: [] }); g.list.push(a); }
-    return groups.map(g => `<div class="agent-group"><h3>${esc(g.name)}</h3><ul>${g.list.map(a => `<li><button type="button" data-agent-act="${esc(JSON.stringify(a.act))}"${a.disabled ? ' disabled' : ''}>${esc(a.label)}</button>${a.disabled ? ` <span class="why">못 함: ${esc(a.why)}</span>` : ''}</li>`).join('')}</ul></div>`).join('');
+    const groups = [], pickers = new Map();
+    for (const a of acts) {
+      if (a.picker) {
+        if (pickers.has(a.picker)) { pickers.get(a.picker).push(a); continue; }
+        pickers.set(a.picker, [a]);
+      }
+      let g = groups.find(x => x.name === a.group);
+      if (!g) groups.push(g = { name: a.group, list: [] });
+      g.list.push(a);
+    }
+    const button = a => `<button type="button" data-agent-act="${esc(JSON.stringify(a.act))}"${a.disabled ? ' disabled' : ''}>${esc(a.label)}</button>${a.disabled ? ` <span class="why">${L('못 함', 'Unavailable')}: ${esc(a.why)}</span>` : ''}`;
+    function row(a) {
+      if (!a.picker) return `<li>${button(a)}</li>`;
+      return `<li><details><summary>${esc(a.picker)}</summary>${pickers.get(a.picker).map(button).join(' ')}</details></li>`;
+    }
+    return groups.map(g => `<div class="agent-group"><h3>${esc(g.name)}</h3><ul>${g.list.map(row).join('')}</ul></div>`).join('');
   }
   function modalBlock(m) {
-    const choices = m.choices.map(c => {
-      const human = m.human && AgentCore.humanChoice(c.label);
-      return `<li><button type="button" data-agent-act="${esc(JSON.stringify({ t: 'choose', i: c.i }))}"${c.disabled || human ? ' disabled' : ''}>${esc(c.label)}</button>${c.sub ? ` <span class="why">${esc(c.sub)}</span>` : ''}${human ? ' <span class="human">사람 확인 필요</span>' : c.disabled ? ' <span class="why">고를 수 없음</span>' : ''}</li>`;
-    }).join('');
-    const buttons = m.buttons.map(c => {
-      const human = m.human && AgentCore.humanChoice(c.label);
-      return `<li><button type="button" data-agent-act="${esc(JSON.stringify({ t: 'click', k: c.k }))}"${c.disabled || human ? ' disabled' : ''}>${esc(c.label)}</button>${human ? ' <span class="human">사람 확인 필요</span>' : ''}</li>`;
-    }).join('');
-    return `<div class="agent-modal">${m.human ? `<p class="human">⚠ 사람 확인 필요: ${esc(m.human)}. AI는 건너뛰거나 나중으로 미룬다.</p>` : ''}<p><b>열린 창: ${esc(m.title || '(제목 없음)')}</b></p>${m.body ? `<pre>${esc(m.body.slice(0, 1500))}</pre>` : ''}`
-      + `<ul>${choices}${m.cancel ? `<li><button type="button" data-agent-act="${esc(JSON.stringify({ t: 'cancel' }))}">창 닫기 (그만두기·나중에)</button></li>` : ''}</ul>`
-      + (buttons ? `<h3>창 안의 버튼${m.moreButtons ? ` (앞의 ${BTN_MAX}개, 나머지 ${m.moreButtons}개는 게임 창에서)` : ''}</h3><ul>${buttons}</ul>` : '') + '</div>';
+    const button = (c, act) => {
+      const human = c.human || (m.human && AgentCore.humanChoice(c.label));
+      const hint = human ? ` <span class="human">${L('사람 확인 필요', 'Human confirmation required')}</span>`
+        : c.disabled ? ` <span class="why">${L('고를 수 없음', 'Unavailable')}</span>` : '';
+      return `<li><button type="button" data-agent-act="${esc(JSON.stringify(act))}"${c.disabled || human ? ' disabled' : ''}>${esc(c.label)}</button>${c.sub ? ` <span class="why">${esc(c.sub)}</span>` : ''}${hint}</li>`;
+    };
+    const choices = m.choices.map(c => button(c, { t: 'choose', i: c.i })).join('');
+    const buttons = m.buttons.map(c => button(c, { t: 'click', k: c.k })).join('');
+    const close = m.cancel ? `<li><button type="button" data-agent-act='{"t":"cancel"}'>${L('창 닫기 (그만두기·나중에)', 'Close dialog (cancel or defer)')}</button></li>` : '';
+    const more = m.moreButtons ? L(` (앞의 ${BTN_MAX}개, 나머지 ${m.moreButtons}개는 게임 창에서)`,
+      ` (first ${BTN_MAX}, ${m.moreButtons} more in the game window)`) : '';
+    return `<div class="agent-modal">${m.human ? `<p class="human">⚠ ${esc(humanReason(m))}</p>` : ''}
+      <p><b>${L('열린 창', 'Dialog')}: ${esc(m.title || L('(제목 없음)', '(untitled)'))}</b></p>
+      ${m.body ? `<pre>${esc(m.body.slice(0, 1500))}</pre>` : ''}${AgentTown.quantityHtml(m.quantity)}
+      <ul>${choices}${close}</ul>${buttons ? `<h3>${L('창 안의 버튼', 'Dialog buttons')}${more}</h3><ul>${buttons}</ul>` : ''}</div>`;
   }
   function eventsBlock() {
     const list = loadEvents().slice(-30).reverse();
-    return block('events', '사건 목록 (구조·편지·임무, 최근 30개)', list.length ? `<ul class="agent-events">${list.map(e => `<li><time>${esc(timeText(e.at))}</time> [${esc(e.kind)}] ${esc(e.text)}</li>`).join('')}</ul>` : '<p>아직 없음</p>');
+    return block('events', L('사건 목록 (구조·편지·임무, 최근 30개)', 'Events (last 30 rescues, letters and missions)'), list.length ? `<ul class="agent-events">${list.map(e => `<li><time>${esc(timeText(e.at))}</time> [${esc(e.kind)}] ${esc(e.text)}</li>`).join('')}</ul>` : L('<p>아직 없음</p>', '<p>No events yet</p>'));
   }
   function render(force) {
     if (!panel) return;
     const v = view();
-    const key = JSON.stringify([v.inDungeon, v.turn, v.idle, v.auto, v.dead, v.modal && [v.modal.title, v.modal.body.length, v.modal.choices.length, v.modal.buttons.length], logN, lastResult, screenName(), v.snap && [v.snap.floor, v.snap.me.hp, v.snap.me.x, v.snap.me.y, v.snap.me.dir, v.snap.bag.length]]);
+    const key = JSON.stringify([v.snap, v.modal, v.town, v.imported, v.rescue, logN, lastResult, screenName()]);
     if (!force && key === renderKey) return;
     renderKey = key;
-    // 입력 뒤 처리가 끝났으면 턴 묶음을 만든다
-    if (pending && v.idle && !v.modal) {
-      lastBundle = { label: pending.label, turn: v.turn, ...AgentCore.bundle(pending.before, v.snap, fullLog.filter(e => e.n >= pending.mark)) };
-      pending = null;
-    }
-    panel.classList.toggle('full', v.inDungeon);
+    AgentRescue.record(v.rescue, loadEvents, addEvent);
+    const rescueLines = v.rescue ? [v.rescue.text] : [];
+    const newDialog = v.modal && !panel.classList.contains('has-dialog');
+    panel.classList.toggle('has-dialog', !!v.modal);
+    panel.classList.toggle('full', v.inDungeon && !v.modal);
     const sig = AgentCore.signal(v);
-    const parts = [`<div class="agent-signal" role="status" aria-live="polite">${esc(sig)}${lastResult ? ` · 마지막 입력: ${esc(lastResult)}` : ''}</div>`];
+    const parts = [`<div class="agent-signal" role="status" aria-live="polite">${esc(sig)}${lastResult ? ` · ${L('마지막 입력', 'Last input')}: ${esc(lastResult)}` : ''}</div>`];
     if (v.inDungeon) {
       const s = v.snap, acts = AgentCore.actions(s);
-      parts.push(block('status', '1. 상태', pre(AgentCore.statusLines(s))));
-      parts.push(block('map', '2. 지도 (시야 안)', pre(AgentCore.mapLines(s))));
-      parts.push(block('nearby', '3. 주변', pre(AgentCore.nearbyLines(s))));
+      parts.push(block('status', L('1. 상태', '1. Status'), pre([...AgentCore.statusLines(s), ...rescueLines])));
+      const [bounds, ...rows] = AgentCore.mapLines(s);
+      const legend = rows.splice(s.map.rows.length);
+      parts.push(block('map', L('2. 지도 (시야 안)', '2. Map (visible area)'), pre([bounds]) +
+        '<ul role="list">' + rows.map(row => `<li>${pre([row])}</li>`).join('') + '</ul>' + pre(legend)));
+      parts.push(block('nearby', L('3. 주변', '3. Nearby'), pre(AgentCore.nearbyLines(s))));
       let actHtml;
       if (v.modal) actHtml = modalBlock(v.modal);
-      else if (v.auto) actHtml = `<p>자동 행동(${esc(v.auto)}) 중이다. 안전 멈춤: HP 40% 이하, 새 상태이상, 새 적, 가까운 잠든 적.</p><button type="button" data-agent-act='{"t":"stop"}'>자동 행동 멈추기</button>`;
-      else if (!v.idle) actHtml = '<p>처리 중이다. 지금 누르면 거절된다.</p>';
+      else if (v.auto) actHtml = `<p>${L(`자동 행동(${esc(AgentCore.autoName(v.auto))}) 중이다. 안전 멈춤: HP 40% 이하, 새 상태이상, 새 적, 가까운 잠든 적.`,
+        `Automatic play (${esc(v.auto)}). Stops at ≤40% HP, a new condition, a new enemy or a nearby sleeper.`)}</p><button type="button" data-agent-act='{"t":"stop"}'>${L('자동 행동 멈추기', 'Stop automatic play')}</button>`;
+      else if (!v.idle) actHtml = `<p>${L('처리 중이다. 지금 누르면 거절된다.', 'Processing. Input unavailable.')}</p>`;
       else actHtml = actButtons(acts);
-      parts.push(block('actions', '4. 할 수 있는 행동', actHtml));
-      if (lastBundle) parts.push(block('bundle', `이번 턴 묶음: ${lastBundle.label} (턴 ${lastBundle.turn})`, pre([...lastBundle.lines.map(t => `· ${t}`), ...(lastBundle.summary.length ? ['요약:', ...lastBundle.summary.map(t => `  ${t}`)] : [])])));
-      parts.push(block('log', '5. 로그 (전부, 턴 번호 · ▼ 아래가 마지막 입력 이후)', pre(AgentCore.logLines(fullLog, logMark))));
+      parts.push(block('actions', L('4. 할 수 있는 행동', '4. Actions'), actHtml));
+      if (lastBundle) parts.push(block('bundle', L(`이번 턴 묶음: ${lastBundle.label} (턴 ${lastBundle.turn})`, `Result: ${lastBundle.label} (turn ${lastBundle.turn})`),
+        pre([...lastBundle.lines.map(t => `· ${t}`), ...(lastBundle.summary.length ? [L('요약:', 'Summary:'), ...lastBundle.summary.map(t => `  ${t}`)] : [])])));
+      parts.push(block('log', L('5. 로그 (전부, 턴 번호 · ▼ 아래가 마지막 입력 이후)', '5. Full log by turn (▼ since last input)'), pre(AgentCore.logLines(fullLog, logMark))));
       parts.push(eventsBlock());
-      parts.push(`<details class="agent-block" id="agent-json"><summary>JSON (같은 상태)</summary><pre>${esc(JSON.stringify({ signal: sig, modal: v.modal, ...AgentCore.stateJson(s, acts) }, null, 1))}</pre></details>`);
+      parts.push(`<details class="agent-block" id="agent-json"><summary>${L('JSON (같은 상태)', 'JSON (same state)')}</summary><pre>${esc(JSON.stringify(stateJson(v, acts), null, 1))}</pre></details>`);
     } else {
-      parts.push(block('status', '상태', pre([`화면: ${SCREEN_KO[screenName()] || screenName()}`, `계정: ${typeof Online !== 'undefined' && Online.enabled() && Online.loggedIn() ? `${Online.name()} (로그인됨)` : '로그인 안 함 (게스트)'}`, '던전 밖에서는 게임 화면의 버튼을 그대로 쓴다. 던전에 들어가면 이 칸이 다섯 칸 화면으로 바뀐다.'])));
-      if (v.modal) parts.push(block('actions', '열린 창', modalBlock(v.modal)));
+      const account = typeof Online !== 'undefined' && Online.enabled() && Online.loggedIn() ? Online.name() : null;
+      const status = [`${L('화면', 'Screen')}: ${SCREENS[screenName()] || screenName()}`,
+        `${L('계정', 'Account')}: ${AgentCore.accountText(account)}`, v.imported, ...rescueLines];
+      if (!v.town) status.push(L('게임 화면의 버튼을 쓴다. 던전에 들어가면 이 칸이 다섯 칸 화면으로 바뀐다.',
+        'Use the game controls. The five dungeon sections appear when you enter a dungeon.'));
+      parts.push(block('status', L('상태', 'Status'), pre(status.filter(Boolean))));
+      if (v.modal) parts.push(block('actions', L('열린 창', 'Dialog'), modalBlock(v.modal)));
+      if (v.town) parts.push(block('town', L('마을', 'Town'), AgentTown.townHtml(v.town)));
       parts.push(eventsBlock());
     }
-    const scroll = panel.scrollTop;
+    const scroll = panel.scrollTop, editing = document.activeElement?.id === 'agent-quantity';
     panel.innerHTML = parts.join('');
+    AgentTown.afterRender(panel, editing);
     panel.scrollTop = scroll;
+    if (newDialog) panel.querySelector('#agent-actions')?.scrollIntoView({ block: 'nearest' });
     const lg = panel.querySelector('#agent-log pre'); if (lg) lg.scrollTop = lg.scrollHeight;   // 로그는 맨 아래(최근)부터
+  }
+
+  // Keep native event delegation and item indices intact. Only the current
+  // page is exposed to the accessibility tree, even after a town refresh.
+  const townPages = new Map();
+  function pageTown(root, tab, focus) {
+    const selector = tab === 'ach' ? '.ach-list > .ach' : '.row:has(button[data-act="buy"],button[data-act="buyback"],button[data-act="sell"])';
+    const rows = [...root.querySelectorAll(selector)];
+    const size = 10, count = Math.ceil(rows.length / size);
+    if (count <= 1) return;
+    const nav = document.createElement('nav');
+    nav.innerHTML = `<button class="btn sm" type="button">${L('이전', 'Previous')}</button>
+      <span role="status"></span> <button class="btn sm" type="button">${L('다음', 'Next')}</button>`;
+    const [prev, next] = nav.querySelectorAll('button');
+    const show = n => {
+      townPages.set(tab, n);
+      rows.forEach((row, i) => { row.style.display = Math.floor(i / size) === n ? '' : 'none'; });
+      prev.disabled = n === 0;
+      next.disabled = n === count - 1;
+      nav.querySelector('span').textContent = `${n + 1} / ${count}`;
+    };
+    prev.onclick = () => show(townPages.get(tab) - 1);
+    next.onclick = () => show(townPages.get(tab) + 1);
+    root.prepend(nav);
+    show(Math.min(townPages.get(tab) || 0, count - 1));
+    if (focus?.act) {
+      const match = [...root.querySelectorAll('[data-act]')].find(b => b.dataset.act === focus.act && b.dataset.arg === focus.arg);
+      if (match?.getClientRects().length) match.focus({ preventScroll: true });
+    }
   }
 
   function start() {
@@ -175,7 +293,7 @@ const AgentView = (() => {
     document.body.classList.add('agent-mode');
     hookUi();
     panel = document.createElement('main');
-    panel.id = 'agent-panel'; panel.setAttribute('aria-label', 'AI·텍스트 모드');
+    panel.id = 'agent-panel'; panel.setAttribute('aria-label', L('AI·텍스트 모드', 'AI text mode'));
     document.body.appendChild(panel);
     panel.addEventListener('click', e => {
       const b = e.target.closest('[data-agent-act]'); if (!b) return;
@@ -183,24 +301,42 @@ const AgentView = (() => {
       let act; try { act = JSON.parse(b.dataset.agentAct); } catch (err) { return; }
       perform(act);
     });
+    Dungeon.agent.setTurnHook(recordTurn);
     Dungeon.agent.setLogHook(e => {
+      if (logRun !== Dungeon.run) {
+        fullLog.length = logN = logMark = 0;
+        logRun = Dungeon.run;
+        lastBundle = null;
+      }
+      if (logFloor !== Dungeon.floor) {
+        logFloor = Dungeon.floor;
+        lastBundle = null;
+        const st = logFloor.stairs;
+        const known = st && !logFloor.stairsHidden && logFloor.explored[st.y * logFloor.w + st.x];
+        const text = known ? `${L('새 지도, 계단', 'New map, stairs')} (${st.x},${st.y})` : L('새 지도, 계단 위치 모름', 'New map, stairs unknown');
+        fullLog.push({ text, turn: 0, floor: e.floor, n: logN++ });
+      }
       fullLog.push({ text: AgentCore.plain(e.text), turn: e.turn, floor: e.floor, n: logN++ });
-      if (fullLog.length > LOG_MAX) fullLog.shift();
     });
-    Dungeon.agent.setAutoGuard(a => AgentCore.safetyStop(a.agentBase, Dungeon.agent.safety(), { kind: a.kind }));
+    Dungeon.agent.setAutoGuard(a => AgentCore.safetyStop(a.agentBase, Dungeon.agent.safety()));
     setInterval(() => render(false), 120);
     render(true);
   }
 
   // 스크립트로 쓰는 쪽을 위한 같은 기능: AgentMode.state() / AgentMode.act({...}) / AgentMode.text()
+  function stateJson(v, acts) {
+    const state = { inDungeon: v.inDungeon, signal: AgentCore.signal(v), modal: v.modal, rescue: v.rescue };
+    return v.inDungeon ? { ...state, lastBundle, ...AgentCore.stateJson(v.snap, acts) }
+      : { ...state, screen: screenName(), town: v.town, imported: v.imported };
+  }
   const api = {
     get on() { return on; },
-    state() { const v = view(); return v.inDungeon ? { inDungeon: true, signal: AgentCore.signal(v), modal: v.modal, ...AgentCore.stateJson(v.snap) } : { inDungeon: false, signal: AgentCore.signal(v), screen: screenName(), modal: v.modal }; },
-    act: a => (on ? perform(a) : { ok: false, why: 'AI·텍스트 모드가 꺼져 있다 (?agent=1 또는 첫 화면 버튼으로 켠다)' }),
+    state: () => stateJson(view()),
+    act: a => (on ? perform(a) : { ok: false, why: L('AI·텍스트 모드가 꺼져 있다 (?agent=1 또는 첫 화면 버튼으로 켠다)', 'AI text mode is off. Enable it on the title screen or with ?agent=1.') }),
     text() { return panel ? panel.innerText : ''; },
     events: loadEvents,
   };
   window.AgentMode = api;
   if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', start); else start();
-  return api;
+  return { ...api, pageTown };
 })();
