@@ -9,6 +9,7 @@ const Dungeon = (() => {
   let canvas, ctx, mini, mctx, rafId = 0, logicTimer = 0, pendingKey = null;
   let logHook = null;   // AI·텍스트 모드 (js/agent.js)가 거는 갈고리. 보통 화면에서는 늘 null
   let turnHook = null;
+  let inputHook, refreshHook;
   let hudCache = '', logCache = '', moveCache = '', quickCache = '';
 
   const now = () => performance.now();
@@ -1088,7 +1089,7 @@ const Dungeon = (() => {
     const dur = clamp(Sprites.animLength(looksOf(user), anim, user.shiny) * 0.75, 200, 460) * spd();
     const t0 = schedAction(user, anim, dur);
     const hitAt = t0 + dur * 0.55;
-    if ((slot >= 0 || logHook) && visible) log(L(`${nm(user)}의 ${move.n}!`, `${nm(user)} used ${move.n}!`), t0);
+    if ((slot >= 0 || logHook) && visible) log(L(`${nm(user)}의 ${move.n}!`, `${nm(user)} used ${move.basic ? 'Basic attack' : move.n}!`), t0);
     if (slot >= 0) user.lastUse = { id: mid, turn: D.turn };   // 연속으로 쓸 수 없는 기술 (repeatBlocked)
     const fail = msg => { log(msg || L('그러나 실패했다!', 'But it failed!'), hitAt); user.lastMissed = true; };
     const blk = WX_BLOCK[weatherRaw()];
@@ -1270,7 +1271,7 @@ const Dungeon = (() => {
       const perHit = parts.length > 1 && !R.falseSwipe && !R.comeuppance;
       if (perHit) parts.forEach((d, i) => { if (i) Sound.play('hit', at + i * 140); popup(tgt, String(d), r.eff > 1 ? '#ffb02e' : r.eff < 1 ? '#8ea6c8' : tgt.player ? '#ff8a8a' : '#fff', at + i * 140, r.eff < 1 ? 'small' : undefined); });
       if (total > 0) {
-        const source = logHook ? hitSource(user, move.n) + (hits - blocked > 1 ? ` ×${hits - blocked}` : '') : '';
+        const source = logHook ? hitSource(user, move.basic ? L('공격', 'Basic attack') : move.n) + (hits - blocked > 1 ? ` ×${hits - blocked}` : '') : '';
         damage(tgt, total, user, at, { eff: r.eff, crit: r.crit, multi: hits > 1, noPop: perHit, cause: source });
       }
       const dealt = Math.max(0, hpBefore - Math.max(0, tgt.hp));   // 실제로 깎인 HP
@@ -2289,7 +2290,7 @@ const Dungeon = (() => {
     beginTurn();
     const hpBefore = p.hp;
     let used = false;
-    if (action.t === 'face') { p.dir = action.dir; return false; }
+    if (action.t === 'face') { p.dir = action.dir; inputHook?.(); return false; }
     // 방어는 자신의 다음 행동 전까지 (연속으로 썼는지 보려고 직전 상태를 남긴다)
     p.protectPrev = p.protecting; p.protecting = false;
     const snore = action.t === 'skill' && p.status === 'slp' && p.moves[action.slot] && MOVE_RULES[p.moves[action.slot].id]?.needSleepSelf;
@@ -3424,12 +3425,14 @@ const Dungeon = (() => {
       if (kind === 'rest' && P().hp >= P().maxhp && !P().status) { log(L('휴식할 필요가 없다.', 'No need to rest.'), now()); return; }
     }
     D.auto = { kind, hp: P().hp, n: 0, ...extra };
+    inputHook?.();
     if (agent) agentAuto = command;
   }
   function stopAuto(msg) {
     if (!D || !D.auto) return;
     D.auto = null;
     if (msg) log(msg, now());
+    refreshHook?.();
   }
   const AUTO_ITEM_REACH = 12;
   const bagFits = id => run.bag.length < bagMax() || (ITEMS[id] && ITEMS[id].stack && run.bag.some(b => b.id === id));
@@ -4065,6 +4068,7 @@ const Dungeon = (() => {
     if (!D || D.dead || agentBlocked()) return false;
     const a = k.dir != null ? null : keyAct(k.code);
     if (WIN_KEY_ACTS.has(a)) {   // m: 그 키로 열린 창 (열리고 나서 적어 둔다)
+      inputHook?.();
       const w = winKey = { a, before: UI.top() };
       setTimeout(() => { if (winKey === w && UI.top() !== w.before) w.m = UI.top(); }, 0);
     }
@@ -4857,6 +4861,23 @@ const Dungeon = (() => {
     if (mv.r === 'r') return L('주변 3칸', 'Around 3');
     return mv.r === 'f' ? L('앞 1칸', 'Front 1') : rangeShort(id);
   }
+  // Panel hints only. A remembered wall is not a visible obstruction.
+  function nearbyInfo(mons) {
+    const info = {};
+    for (const m of mons) {
+      if (!m.hostile || !seen(m)) continue;
+      let wall = false;
+      if (m.aligned && (!m.inLine || !m.throwReach)) {
+        const [dx, dy] = DIRS[m.dir];
+        for (let i = 1; i < m.dist; i++) {
+          const x = D.player.x + dx * i, y = D.player.y + dy * i;
+          if (D.visible[idx(x, y)] === 1 && !openAt(x, y)) { wall = true; break; }
+        }
+      }
+      info[m.id] = { wall, lineRange: PROJ_RANGE, throwRange: THROW_RANGE, water: liquidAt(m.x, m.y) === 2 };
+    }
+    return info;
+  }
   function agentCreature(c, p) {
     const dx = c.x - p.x, dy = c.y - p.y, dist = Math.max(Math.abs(dx), Math.abs(dy)), aligned = dist > 0 && (dx === 0 || dy === 0 || Math.abs(dx) === Math.abs(dy));
     const dir = dist ? dirIndex(Math.sign(dx), Math.sign(dy)) : null, hostile = hostileTo(p, c);
@@ -5150,8 +5171,11 @@ const Dungeon = (() => {
     return { ok: false, why: L('모르는 행동이다', 'Unknown action') };
   }
   const agent = {
-    snapshot: agentSnapshot, safety: agentSafety, perform: agentPerform, idle: agentIdle, ruleAction,
+    snapshot: agentSnapshot, safety: agentSafety, perform: agentPerform, idle: agentIdle, ruleAction, nearbyInfo,
     setTurnHook: fn => { turnHook = fn || null; },
+    setInputHooks: (mark, refresh) => { inputHook = mark; refreshHook = refresh; },
+    remainingMs: () => Math.max(0, Math.ceil(T.busyUntil - now())),
+    shortcutContext: () => ({ bigMap, close: winKey?.m?.el.isConnected ? winKey.a : null }),
     setLogHook: fn => { logHook = fn || null; },
   };
 

@@ -14,7 +14,7 @@ function load(en = true) {
   return runInNewContext(source + '\nAgentRescue;', {
     L: (ko, english) => en ? english : ko,
     SOS_AUTO_NAME: en ? 'Team Stench' : '구린내 탐험대',
-    SOS_AUTO_MS: 30 * minute, SOS_HOLD_MS: 20 * minute,
+    SOS_AUTO_MS: 30 * minute, SOS_HOLD_MS: 20 * minute, SOS_TTL_MS: 7 * 24 * 60 * minute,
   });
 }
 
@@ -58,4 +58,23 @@ test('read-only legacy requests use board time only when available', () => {
   const legacy = Object.freeze({ docId: created + '_example' });
   assert.equal(mode.status(legacy, created).deadline, deadline);
   assert.equal(mode.status(Object.freeze({}), created), null);
+});
+
+test('the Town notice depends only on waiting, even before a legacy timer is available', () => {
+  for (const english of [true, false]) {
+    const { notice } = load(english);
+    assert.match(notice(Object.freeze({})), english ? /town bag.*objectives/ : /마을 가방.*목표/);
+    assert.equal(notice(request), notice({ online: true, takenAt: deadline }));
+    assert.equal(notice({ ...request, revived: {} }), null);
+    assert.equal(notice(null), null);
+  }
+});
+
+test('letter expiry uses the posted document timestamp, including after resuming', () => {
+  const mode = load();
+  const docId = '0' + created + '_12';
+  const expiry = created + 7 * 24 * 60 * minute;
+  assert.equal(mode.letterExpired({ created: created - minute, docId }, expiry - 1), false);
+  assert.equal(mode.letterExpired({ id: docId }, expiry), true);
+  assert.equal(mode.letterExpired({ id: 12 }, expiry), false);
 });

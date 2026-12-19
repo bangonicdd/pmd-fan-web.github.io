@@ -31,8 +31,11 @@ const AgentTown = (() => {
     // The bulletin board is a section of the Missions tab.
     const missionsTab = tabs.find(t => t.tab === 'mission');
     if (missionsTab) tabs.push({ tab: 'board', label: L('게시판', 'Bulletin board'), disabled: missionsTab.disabled });
+    if (s.sos?.revived) tabs.push({ tab: 'continue', label: L('이어서 탐험', 'Continue'), disabled: false });
+    for (const menu of tabs) menu.id = 'agent-town-' + menu.tab;
     return {
       tabs, blocked: UI.isOpen(), money: s.money, slots: s.bag.length, capacity: bagMax(),
+      rescueNotice: s.sos ? AgentRescue.notice(s.sos) : null,
       bag: AgentCore.groupItems(s.bag).map(({ id, n, slots }) => ({ id, name: ITEMS[id].n, n, slots })),
       missions: s.missions.accepted.map(m => ({
         dungeon: dungeonById(m.dungeon).n, floor: m.floor, objective: AgentCore.plain(Game.missionText(m)),
@@ -43,13 +46,65 @@ const AgentTown = (() => {
   function townHtml(town) {
     const buttons = town.tabs.map(t => {
       const action = esc(JSON.stringify({ t: 'town', tab: t.tab }));
-      return `<button type="button" data-agent-act="${action}"${t.active ? ' aria-current="page"' : ''}${town.blocked || t.disabled ? ' disabled' : ''}>${esc(t.label)}</button>`;
+      return `<button type="button" id="${esc(t.id)}" data-agent-act="${action}"${t.active ? ' aria-current="page"' : ''}${town.blocked || t.disabled ? ' disabled' : ''}>${esc(t.label)}</button>`;
     });
     const bag = town.bag.map(b => `${b.name} ×${b.n}`).join(' · ');
     const missions = town.missions.map(m => `<li>${esc(m.objective)}</li>`).join('');
     return `<nav>${buttons.join(' ')}</nav>
+      ${town.rescueNotice ? `<p>${esc(town.rescueNotice)}</p>` : ''}
       <p>₽${esc(town.money)} · ${L('가방', 'Bag')} ${town.slots}/${esc(town.capacity)}<br>${esc(bag || L('비어 있음', 'Empty'))}</p>
       <h3>${L('진행 중인 임무', 'Active missions')}</h3><ul>${missions || `<li>${L('없음', 'None')}</li>`}</ul>`;
+  }
+
+  // Keep the native portrait grid clickable. Its text equivalent in the panel
+  // provides the single set of keyboard and screen-reader choices.
+  function starterPicker(box) {
+    const grid = box.querySelector('#pk-grid');
+    grid.classList.add('agent-starters');
+    grid.setAttribute('aria-hidden', 'true');
+    const search = box.querySelector('#pk-q');
+    search.setAttribute('aria-label', search.placeholder);
+    for (const select of box.querySelectorAll('.picker-bar select')) {
+      select.setAttribute('aria-label', select.options[0].text);
+    }
+    const nav = document.createElement('nav');
+    nav.innerHTML = `<button type="button" class="btn sm">${L('이전', 'Previous')}</button>
+      <span role="status"></span> <button type="button" class="btn sm">${L('다음', 'Next')}</button>`;
+    grid.before(nav);
+    const [prev, next] = nav.querySelectorAll('button');
+    const status = nav.querySelector('span');
+    const size = 20;
+    let matches = [], page = 0;
+    function show(n) {
+      page = n;
+      const count = Math.ceil(matches.length / size);
+      prev.disabled = page === 0;
+      next.disabled = page + 1 >= count;
+      status.textContent = count ? L(`${matches.length}마리 · ${page + 1} / ${count}쪽`, `${matches.length} matches · Page ${page + 1} / ${count}`)
+        : L('검색 결과 없음', 'No matches');
+      matches.forEach((tile, i) => {
+        const visible = Math.floor(i / size) === page;
+        tile.style.display = visible ? '' : 'none';
+        if (!visible || tile.dataset.agentLabel) return;
+        const d = DATA.species[tile.dataset.id];
+        const [hp, atk, def, spa, spd, spe] = d.b;
+        tile.dataset.agentLabel = `${d.n} · ${d.t.map(typeName).join('/')} · ` +
+          L(`종족값 HP ${hp} / 공 ${atk} / 방 ${def} / 특공 ${spa} / 특방 ${spd} / 스피드 ${spe}`,
+            `Base stats HP ${hp} / Atk ${atk} / Def ${def} / SpA ${spa} / SpD ${spd} / Spe ${spe}`);
+      });
+      grid.scrollTop = 0;
+      AgentView.refresh();
+    }
+    prev.onclick = () => show(page - 1);
+    next.onclick = () => show(page + 1);
+    return {
+      filter() {
+        matches = [...grid.children].filter(tile => tile.style.display !== 'none');
+        show(0);
+      },
+      // Random still draws from every match across all pages.
+      matches: () => matches,
+    };
   }
 
   // Opt in only the native shop counter. Never copy arbitrary form fields.
@@ -93,6 +148,8 @@ const AgentTown = (() => {
     if (act.t === 'town') {
       const tab = v.town?.tabs.find(t => t.tab === act.tab);
       if (v.modal || !tab || tab.disabled) return { ok: false, why: L('열 수 없는 마을 메뉴다', 'Town menu unavailable') };
+      if (tab.tab === 'continue') return Game.continueRescue()
+        ? { ok: true, why: tab.label } : { ok: false, why: L('이어서 탐험할 수 없다', 'Cannot continue this run') };
       const board = tab.tab === 'board';
       Game.setTab(board ? 'mission' : tab.tab);
       if (board) document.querySelector('#tab-content .ms-board-h')?.scrollIntoView({ block: 'start' });
@@ -105,5 +162,5 @@ const AgentTown = (() => {
     update(counter(UI.top()), String(act.n));
     return { ok: true, why: L(`수량 변경 · ${act.n}${q.unit}`, `Quantity set · ${act.n} ${q.unit}`) };
   }
-  return { rememberImport, checkImport, imported, snapshot, townHtml, attachQuantity, quantityHtml, afterRender, perform };
+  return { rememberImport, checkImport, imported, snapshot, townHtml, starterPicker, attachQuantity, quantityHtml, afterRender, perform };
 })();

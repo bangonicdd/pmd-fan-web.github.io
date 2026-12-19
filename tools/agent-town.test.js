@@ -49,6 +49,9 @@ test('town keeps slot counts, groups inventory and opens only named menus outsid
   });
   const town = mode.snapshot();
   const text = mode.townHtml(town);
+  assert.deepEqual(Array.from(town.tabs, t => t.id), ['agent-town-mission', 'agent-town-shop', 'agent-town-board']);
+  assert.match(text, /id="agent-town-shop"/);
+  assert.match(mode.townHtml({ ...town, blocked: true }), /id="agent-town-shop"[^>]* disabled/);
   assert.deepEqual(Object.keys(town.bag[0]).sort(), ['id', 'n', 'name', 'slots']);
   assert.equal(town.bag[0].slots, 2);
   assert.match(text, /₽500 · Bag 3\/24<br>Berry ×2 · Rock ×5/);

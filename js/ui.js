@@ -5,6 +5,12 @@ const UI = (() => {
   const root = () => document.getElementById('modal-root');
   const stack = [];
 
+  function syncDialogs() {
+    if (!window.AGENT_MODE) return;
+    for (const screen of document.querySelectorAll('.screen')) screen.inert = stack.length > 0;
+    for (const dialog of stack) dialog.el.inert = dialog !== stack[stack.length - 1];
+  }
+
   // opts: { title, html, choices:[{label, fn, disabled, sub}], cancel:fn|false, wide, sticky }
   //  sticky (v1.11): 닫히지 않고 늘 맨 위에 있는 창 ('다른 창에서 진행 중'). 나중에 연 창은 그 아래에 들어가고, close·closeAll로도 닫히지 않는다
   function open(opts) {
@@ -45,6 +51,7 @@ const UI = (() => {
     const si = opts.sticky ? -1 : stack.findIndex(x => x.opts.sticky);
     if (si >= 0) { root().insertBefore(el, stack[si].el); stack.splice(si, 0, m); }
     else { root().appendChild(el); stack.push(m); }
+    syncDialogs();
     if (opts.onOpen) opts.onOpen(box, m);
     return m;
   }
@@ -58,14 +65,19 @@ const UI = (() => {
     const i = stack.indexOf(m);
     if (i >= 0) stack.splice(i, 1);
     m.el.remove();
+    syncDialogs();
   }
   function choose(m, i) {
+    if (window.AGENT_MODE && stack[stack.length - 1] !== m) return;
     const c = m.opts.choices[i];
     if (!c || c.disabled) return;
+    UI.onAgentChoice?.();
     if (!c.keep) close(m);
     c.fn && c.fn();
   }
   function cancel(m) {
+    if (window.AGENT_MODE && stack[stack.length - 1] !== m) return;
+    UI.onAgentChoice?.();
     close(m);
     if (typeof m.opts.cancel === 'function') m.opts.cancel();
   }
@@ -75,6 +87,7 @@ const UI = (() => {
     if (!m) return false;
     // Text mode only activates an explicitly focused button. Never accept a remembered choice.
     if (window.AGENT_MODE && (e.ctrlKey || e.metaKey || e.altKey || e.code === 'Tab')) return true;
+    if (window.AGENT_MODE && e.target?.tagName === 'SELECT') return true;
     if (window.AGENT_MODE && ['Enter', 'NumpadEnter', 'Space', 'KeyZ'].includes(e.code)) {
       if (!e.target?.closest?.('button') && e.target?.tagName !== 'INPUT') e.preventDefault();
       return true;

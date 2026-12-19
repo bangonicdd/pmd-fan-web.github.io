@@ -2,6 +2,18 @@
 'use strict';
 
 const AgentRescue = (() => {
+  function notice(s) {
+    if (!s || s.revived) return null;
+    return L('구조를 기다리는 동안 탐험 중 보관된 아이템은 마을 가방과 따로 있어요. 완료한 목표도 무사히 돌아올 때까지 진행 중으로 보일 수 있어요.',
+      'While awaiting rescue, items kept for this run are separate from the town bag. Completed objectives may still appear active until you return successfully.');
+  }
+
+  // postSOS stamps the document ID at posting, which can be later than the original SOS.
+  function letterExpired(s, now = Date.now()) {
+    const stamp = /^(\d+)_/.exec(s.docId || s.id);
+    return !!stamp && now >= Number(stamp[1]) + SOS_TTL_MS;
+  }
+
   function localTime(at) {
     const date = new Date(at);
     const pad = n => String(n).padStart(2, '0');
@@ -37,7 +49,7 @@ const AgentRescue = (() => {
     }
   }
 
-  return { status, record };
+  return { status, record, notice, letterExpired };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = AgentRescue;

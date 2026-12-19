@@ -89,31 +89,40 @@ const AgentCore = (() => {
   // ── 주변 ──
   const distance = m => `${tr('거리', 'distance')} ${m.dist}`;
   const targetName = m => `${m.name} E${m.id}`;
-  function monLine(m) {
-    const reach = ok => ok ? tr('닿음', 'in reach') : tr('닿지 않음', 'out of reach');
+  function monLine(m, info = {}) {
+    const reach = (ok, range) => {
+      if (ok) return tr('닿음', 'in reach');
+      if (m.dist > range) return tr('사거리 밖', 'beyond range');
+      if (info.wall) return tr('벽에 막힘', 'blocked by a wall');
+      return tr('닿지 않음', 'out of reach');
+    };
     const alignment = (m.aligned ?? m.inLine)
-      ? `${tr('직선 위', 'Aligned')} ${dirName(m.dir)} (${tr('일반 직선 기술', 'standard line move')} ${reach(m.inLine)}, ${tr('던지기', 'throw')} ${reach(m.throwReach)})`
-      : tr('직선 아님', 'Not aligned');
+      ? `${tr('내 공격 직선 위', 'On your attack line')} ${dirName(m.dir)} (${tr('일반 직선 기술', 'standard line move')} ${reach(m.inLine, info.lineRange)}, ${tr('던지기', 'throw')} ${reach(m.throwReach, info.throwRange)})`
+      : tr('내 공격 직선 밖', 'Off your attack line');
     const tags = [statusText(m), m.napping ? tr('낮잠 (건드리지 않으면 계속 잠)', 'Napping until disturbed') : '',
-      m.outlaw ? tr('수배범', 'Outlaw') : '', alignment, m.canHitNow ? tr('지금 칠 수 있음', 'Can hit now') : '',
+      m.outlaw ? tr('수배범', 'Outlaw') : '', alignment, m.canHitNow ? tr('내가 지금 공격 가능', 'You can hit now') : '',
       ...m.effects.map(effectText)].filter(Boolean);
     return `${m.name} Lv${m.lv} (${m.x},${m.y}) ${relText(m.dx, m.dy)}, ${distance(m)}, ${hpText(m)} · ${tags.join(' · ')}`;
   }
-  function nearbyLines(s) {
+  function nearbyLines(s, info = {}, format = line => line) {
     const out = [], boss = s.boss;
+    const add = (line, m) => out.push(format(line, m && info[m.id]?.water ? tr('이 적은 지금 물 위를 건너고 있습니다.', 'This enemy is crossing water.') : ''));
     if (boss) {
-      const info = boss.seen ? monLine(boss) : `${boss.name} ${hpText(boss)} ${tr('(지금 보이지 않음)', '(out of sight)')}${boss.x == null ? '' : ` (${boss.x},${boss.y}) ${distance(boss)}`}`;
-      out.push(`★ ${tr('보스', 'Boss')}: ${info} · E${boss.id}`);
+      const line = boss.seen ? monLine(boss, info[boss.id]) : `${boss.name} ${hpText(boss)} ${tr('(지금 보이지 않음)', '(out of sight)')}${boss.x == null ? '' : ` (${boss.x},${boss.y}) ${distance(boss)}`}`;
+      add(`★ ${tr('보스', 'Boss')}: ${line} · E${boss.id}`, boss.seen && boss);
     }
     const foes = s.mons.filter(m => m.hostile && !m.boss).sort((a, b) => a.dist - b.dist);
-    out.push(foes.length ? `${tr('적', 'Enemies')} ${foes.length}:` : tr('보이는 적: 없음', 'No visible enemies'));
-    foes.forEach(m => out.push(`  E${m.id} ${monLine(m)}`));
+    add(foes.length ? `${tr('적', 'Enemies')} ${foes.length}:` : tr('보이는 적: 없음', 'No visible enemies'));
+    foes.forEach(m => add(`  E${m.id} ${monLine(m, info[m.id])}`, m));
+    if (s.mons.some(m => m.hostile && !(m.aligned ?? m.inLine) && m.dist <= 3))
+      add(tr('거품 같은 범위 기술은 시야가 트여 있으면 직선 밖의 적도 3칸까지 맞힐 수 있습니다.',
+        'Area moves like Bubble can hit off-line targets within 3 tiles with clear sight.'));
     const allies = s.mons.filter(m => m.ally), npcs = s.mons.filter(m => m.npc);
-    if (allies.length) out.push(`${tr('동료', 'Allies')}: ${allies.map(m => `${m.name} (${m.x},${m.y}) ${relText(m.dx, m.dy)}, ${hpText(m)}`).join(' · ')}`);
-    if (npcs.length) out.push(`${tr('말 걸 상대', 'NPCs')}: ${npcs.map(m => `${m.name}${m.rescue ? tr(' (구조 대상)', ' (rescue target)') : m.shop ? tr(' (상점)', ' (shop)') : ''} (${m.x},${m.y}) ${distance(m)}`).join(' · ')}`);
-    out.push(s.items.length ? `${tr('도구', 'Items')}: ${s.items.slice().sort((a, b) => a.dist - b.dist).map(i => `${i.money ? `₽${i.money}` : i.name}${i.n > 1 ? ` ×${i.n}` : ''}${i.price ? ` (${tr('상품', 'price')} ₽${i.price})` : ''} (${i.x},${i.y}) ${distance(i)}`).join(' · ')}` : tr('보이는 도구: 없음', 'No visible items'));
-    if (s.traps.length) out.push(`${tr('아는 함정', 'Known traps')}: ${s.traps.map(t => `${t.name} (${t.x},${t.y}) ${distance(t)}`).join(' · ')}`);
-    if (s.foot) out.push(`${tr('발밑', 'Underfoot')}: ${s.foot.name}${s.foot.n > 1 ? ` ×${s.foot.n}` : ''}`);
+    if (allies.length) add(`${tr('동료', 'Allies')}: ${allies.map(m => `${m.name} (${m.x},${m.y}) ${relText(m.dx, m.dy)}, ${hpText(m)}`).join(' · ')}`);
+    if (npcs.length) add(`${tr('말 걸 상대', 'NPCs')}: ${npcs.map(m => `${m.name}${m.rescue ? tr(' (구조 대상)', ' (rescue target)') : m.shop ? tr(' (상점)', ' (shop)') : ''} (${m.x},${m.y}) ${distance(m)}`).join(' · ')}`);
+    add(s.items.length ? `${tr('도구', 'Items')}: ${s.items.slice().sort((a, b) => a.dist - b.dist).map(i => `${i.money ? `₽${i.money}` : i.name}${i.n > 1 ? ` ×${i.n}` : ''}${i.price ? ` (${tr('상품', 'price')} ₽${i.price})` : ''} (${i.x},${i.y}) ${distance(i)}`).join(' · ')}` : tr('보이는 도구: 없음', 'No visible items'));
+    if (s.traps.length) add(`${tr('아는 함정', 'Known traps')}: ${s.traps.map(t => `${t.name} (${t.x},${t.y}) ${distance(t)}`).join(' · ')}`);
+    if (s.foot) add(`${tr('발밑', 'Underfoot')}: ${s.foot.name}${s.foot.n > 1 ? ` ×${s.foot.n}` : ''}`);
     return out;
   }
 
@@ -160,13 +169,15 @@ const AgentCore = (() => {
       return out;
     }
     const switching = auto?.decisions.explore.switching ?? s.mons.some(m => m.hostile && !m.sleeping);
+    const corner = tr('벽 모서리에 막혀 기본 공격이 닿지 않습니다. 기술별 대상을 확인하세요.',
+      'A wall corner blocks basic attacks. Check the move previews for targets.');
     for (const d of s.dirs) {
       const nm = dirName(d.dir), at = `(${d.x},${d.y})`, c = d.creature;
       const tail = [d.trap ? `${tr('⚠ 함정', '⚠ Trap')} ${d.trap}` : '', d.stairs ? tr('계단', 'Stairs') : ''].filter(Boolean).join(', ');
       let label = `${tr('이동', 'Move')} ${DIR_ARROWS[d.dir]} ${nm} ${at}${tail ? ` (${tail})` : ''}`, why = '';
       if (c && c.hostile) {
         label = `${tr('부딪혀 공격', 'Bump attack')} ${DIR_ARROWS[d.dir]} ${nm}: ${targetName(c)}${c.sleeping ? tr(' (잠든 적을 깨움)', ' (wakes a sleeper)') : ''}`;
-        if (!d.diag) why = tr('벽 모서리라 대각선으로 닿지 않음', 'A wall corner blocks the attack');
+        if (!d.diag) why = corner;
         else if (s.settings.noBumpAttack) why = tr('설정상 이동으로는 공격하지 않음 (방향 공격을 쓴다)', 'Bump attacks disabled. Use a directed attack.');
       } else if (c && c.ally) label = `${tr('자리 바꾸기', 'Swap places')} ${DIR_ARROWS[d.dir]} ${nm}: ${c.name}`;
       else if (c && c.npc) label = `${tr('말 걸기', 'Talk')} ${DIR_ARROWS[d.dir]} ${nm}: ${c.name}`;
@@ -181,16 +192,26 @@ const AgentCore = (() => {
     const attack = tr('공격', 'Attack'), facing = dirName(me.dir);
     for (const d of adj) add(attack, `${attack} ${DIR_ARROWS[d.dir]} ${dirName(d.dir)}: ${targetName(d.creature)}${d.creature.sleeping ? tr(' (잠든 적을 깨움)', ' (wakes a sleeper)') : ''}`, { t: 'attack', dir: d.dir });
     const ahead = tr(`바라보는 쪽(${facing})으로 공격`, `Attack ahead (${facing})`);
-    add(attack, ahead + (adj.some(d => d.dir === me.dir) ? '' : tr(' (앞에 적 없음)', ' (no enemy ahead)')), { t: 'attack' });
+    const front = s.dirs.find(d => d.dir === me.dir && d.creature?.hostile);
+    add(attack, ahead + (!front ? tr(' (앞에 적 없음)', ' (no enemy ahead)') : front.diag ? '' : ` · ${corner}`), { t: 'attack' });
     for (const m of s.moves) {
-      const base = `${m.name} [${m.type} ${m.rangeLabel || RANGE_NAMES[m.range] || m.range}${m.power ? `${tr(' 위력 ', ' power ')}${m.power}` : ''}, PP ${m.pp}/${m.max}]`;
+      const empty = m.range !== 's' && !m.targets.length;
+      const name = m.name + (empty ? tr(' · 보이는 대상 없음', ' · No visible target') : '');
+      const stats = `[${m.type} ${m.rangeLabel || RANGE_NAMES[m.range] || m.range}${m.power ? `${tr(' 위력 ', ' power ')}${m.power}` : ''}, PP ${m.pp}/${m.max}]`;
+      const base = `${name} ${stats}`;
       if (m.block) { add(tr('기술', 'Moves'), base, { t: 'skill', slot: m.slot }, m.block); continue; }
+      if (empty) {
+        const act = { t: 'skill', slot: m.slot };
+        if (m.range !== 'r') act.dir = me.dir;
+        const use = act.dir == null ? '' : tr(` · ${facing}쪽으로 사용`, ` · Use ${facing}`);
+        add(tr('기술', 'Moves'), `${name}${use} · ${tr('보통 PP 1 소모', 'Normally costs 1 PP')} ${stats}`, act);
+        continue;
+      }
       if (m.range === 'r' || m.range === 's') {
-        add(tr('기술', 'Moves'), `${base}${m.range === 'r' ? (m.targets.length ? ` → ${tr('닿는 적 ', 'in reach ')}${m.targets.map(targetName).join(', ')}` : tr(' (닿는 적 없음)', ' (no enemy in reach)')) : ''}`, { t: 'skill', slot: m.slot });
+        add(tr('기술', 'Moves'), `${base}${m.range === 'r' ? ` → ${tr('닿는 적 ', 'in reach ')}${m.targets.map(targetName).join(', ')}` : ''}`, { t: 'skill', slot: m.slot });
         continue;
       }
       for (const t of m.targets) add(tr('기술', 'Moves'), `${base} → ${targetName(t)} (${dirName(t.dir)}, ${distance(t)})`, { t: 'skill', slot: m.slot, dir: t.dir });
-      if (!m.targets.length) add(tr('기술', 'Moves'), `${base} → ${tr('바라보는 쪽', 'Facing')} (${facing}) ${tr('(닿는 적 없음)', '(no enemy in reach)')}`, { t: 'skill', slot: m.slot, dir: me.dir });
     }
     const throwDirs = s.dirs.filter(d => d.throwHit && d.throwHit.hostile);
     const footBlock = s.foot ? tr('발밑에 이미 도구가 있음', 'There is already an item here') : s.stairs && s.stairs.here ? tr('계단 위에는 내려놓을 수 없음', 'Cannot drop on stairs') : '';
@@ -205,7 +226,11 @@ const AgentCore = (() => {
       else if (b.use) add(items, use, { t: 'use', slot: b.slot }, useBlock);
       if (b.throwable) {
         const picker = `${tr('던지기', 'Throw')}: ${nm}`;
-        for (const d of throwDirs) add(items, `${picker} → ${targetName(d.throwHit)} (${dirName(d.dir)})`, { t: 'throw', slot: b.slot, dir: d.dir }, useBlock, picker);
+        for (const d of throwDirs) {
+          const item = b.name + suffix, enemy = targetName(d.throwHit), dir = dirName(d.dir);
+          const label = tr(`${item} 던지기 → ${enemy} (${dir})`, `Throw ${item} at ${enemy} (${dir})`);
+          add(items, label, { t: 'throw', slot: b.slot, dir: d.dir }, useBlock, picker);
+        }
         if (!throwDirs.length) add(items, `${picker} → ${tr('바라보는 쪽', 'Facing')} (${facing}) ${tr('(보이는 대상 없음)', '(no visible target)')}`, { t: 'throw', slot: b.slot, dir: me.dir }, useBlock, picker);
       }
       if (b.held) add(items, `${tr('지니기', 'Hold')}: ${nm} ${tr('(턴 안 씀)', '(no turn)')}`, { t: 'hold', slot: b.slot }, b.holdBlock || '');

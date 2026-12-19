@@ -1135,7 +1135,7 @@ const Game = (() => {
     const st = rankState(), vars = { 탐험대: Story.teamLabel(), 포인트: st.pts };
     if (id === 'rankup') { const r = Math.max(1, rankOf(st.pts)), nx = RANKS[r + 1]; return Story.play(rankScene(r - 1, r), { bgm: 'wigglytuff', vars: { ...vars, 랭크: RANKS[r][0], 다음: nx ? nx[2] - st.pts : 0 } }); }
     if (id === 'masterstar') { const s = Math.max(1, masterStars(st.pts)); return Story.play(masterStarScene(1, s), { bgm: 'wigglytuff', vars: { ...vars, 다음: MASTER_STAR_PTS } }); }
-    if (id === 'skunk') return Story.play(skunkScene(spName(save.current), ''), { bgm: 'teamskull' });
+    if (id === 'skunk') return Story.play(skunkScene(spName(save.current), ''), { bgm: 'teamskull', passage: true });
   }
   // 승급식 대사 (푸크린 길드: 길드장 푸크린, 조수 페라페)
   function rankScene(from, r) {
@@ -2203,12 +2203,15 @@ const Game = (() => {
       perUnit,
       onOpen: (box, m) => {
         inp = box.querySelector('.cnt-n');
+        if (window.AGENT_MODE && perUnit) inp.setAttribute('aria-label', L('구입 수량', 'Purchase quantity'));
         const out = box.querySelector('.cnt-sum');
         const upd = () => {
           if (window.AGENT_MODE && perUnit) {
             const invalid = !inp.value || !inp.validity.valid;
             m.opts.choices[0].disabled = m.items[0].disabled = invalid;
-            if (invalid) { out.textContent = L(`1~${most} 사이의 정수를 입력해 주세요.`, `Enter a whole number from 1 to ${most}.`); return; }
+            out.textContent = invalid ? L(`1~${most} 사이의 정수를 입력해 주세요.`, `Enter a whole number from 1 to ${most}.`) : sum(+inp.value);
+            AgentView.refresh();
+            return;
           }
           out.textContent = sum(clamp(Math.floor(+inp.value) || 1, 1, most));
         };
@@ -2590,7 +2593,12 @@ const Game = (() => {
         if (!await UI.confirm(L('📋 구조 게시판에 올리기', '📋 Post to the rescue board'), L('<p>이 구조 요청을 구조 게시판에 올립니다. 다른 탐험대도 구하러 올 수 있고, 친구는 지금 코드 그대로 구조할 수 있어요.</p>', '<p>Post this rescue request to the rescue board. Other teams can come to help, and friends can still rescue you with the current code.</p>'), L('올린다', 'Post'), L('그만둔다', 'Cancel'))) return;
         if (await postMySOS(s)) { delete s.friend; persist(); renderTown(); sosPostedNote(s); } return; }
       case 'sos-giveup': return giveUpSOS();
-      case 'sos-resume': return save.sos && save.sos.thx ? resumeSOS() : receiveAOKAgain();
+      case 'sos-resume': return continueRescue();
+      case 'sos-thanks': {
+        const letter = pendingThanks().find(s => String(s.docId || s.id) === arg);
+        if (letter && !UI.isOpen() && inTown()) offerThanks(letter);
+        return;
+      }
       case 'aok-show': { const a = (save.aokSent || []).find(x => String(x.id) === arg); if (a) codeBox(L('✅ A-OK 코드', '✅ A-OK code'), L(`<p>친구의 ${esc(spName(a.sp))} 구조 완료 코드입니다.</p>`, `<p>The rescue-complete code for your friend's ${esc(spName(a.sp))}.</p>`), a.code); return; }
       case 'set-form': {
         const sp = tmWho(), ch = save.roster[sp], id = +arg;
@@ -3120,6 +3128,8 @@ const Game = (() => {
   // 영입한 포켓몬이 지닌 물건 (고르기 창에 표시)
   const heldOfRoster = id => { const h = save && save.roster && save.roster[id] && save.roster[id].held; return h && ITEMS[h] ? h : null; };
   function chooseCharacter(cb, first, only, back, opts = {}) {
+    const pageStarter = first && window.AGENT_MODE;
+    const tile = pageStarter ? 'span' : 'button';
     const favMode = !!(only && !first);   // 영입한 포켓몬 고르기: ⭐ 즐겨찾기를 앞에
     const ids = (only || SPECIES_IDS.map(Number)).slice().sort(byDex);
     // 영입한 포켓몬 정렬: 도감 번호 / 레벨 높은 순 / 많이 데려간 순 (리더 + 동료 횟수). 즐겨찾기는 늘 앞에
@@ -3138,22 +3148,25 @@ const Game = (() => {
         ${favMode ? `<select id="pk-s" title="${L('정렬', 'Sort')}"><option value="dex">${L('도감 번호순', 'By Dex number')}</option><option value="lv"${save.settings.pkSort === 'lv' ? ' selected' : ''}>${L('레벨순', 'By level')}</option><option value="used"${save.settings.pkSort === 'used' ? ' selected' : ''}>${L('많이 데려간 순', 'Most used')}</option></select>
           <label class="pk-favonly"><input type="checkbox" id="pk-f"> ${L('⭐ 즐겨찾기만', '⭐ Favorites only')}</label>` : ''}
         <button class="btn sm ghost" id="pk-r">${L('무작위', 'Random')}</button>${back ? ` <button class="btn sm ghost" id="pk-back">${L('← 방법 다시 고르기', '← Choose another way')}</button>` : ''}</div>
-        <div class="picker" id="pk-grid">${ids.map(id => `<button class="pk" data-id="${id}" data-s="${esc((DATA.species[id].n + ' ' + DATA.species[id].e + ' ' + dexNo(id) + ' ' + id + ' ' + (only && !first && save && save.roster[id]?.nick || '')).toLowerCase())}" data-g="${DATA.species[id].g}" data-t="${DATA.species[id].t.join(',')}" data-k="${pokeClass(id)}">
-          ${favMode ? `<b class="fav${isFav(id) ? ' on' : ''}" data-fav="${id}" title="${L('즐겨찾기', 'Favorite')}">${isFav(id) ? '★' : '☆'}</b>` : ''}${portraitImg(id, 'portrait sm', 'Normal', !!(only && !first && save && save.roster[id]?.shiny))}<span>${esc(only && !first ? monName(id) : DATA.species[id].n)}</span>${save && save.roster && save.roster[id] ? `<i>Lv${save.roster[id].lv} ${medalIcons(id)}</i>` : ''}${heldOfRoster(id) ? `<b class="pk-held" title="지닌 물건: ${esc(ITEMS[heldOfRoster(id)].n)}">${Gfx.iconHtml(heldOfRoster(id))}</b>` : ''}</button>`).join('')}</div>`,
+        <div class="picker" id="pk-grid">${ids.map(id => `<${tile} class="pk" data-id="${id}" data-s="${esc((DATA.species[id].n + ' ' + DATA.species[id].e + ' ' + dexNo(id) + ' ' + id + ' ' + (only && !first && save && save.roster[id]?.nick || '')).toLowerCase())}" data-g="${DATA.species[id].g}" data-t="${DATA.species[id].t.join(',')}" data-k="${pokeClass(id)}">
+          ${favMode ? `<b class="fav${isFav(id) ? ' on' : ''}" data-fav="${id}" title="${L('즐겨찾기', 'Favorite')}">${isFav(id) ? '★' : '☆'}</b>` : ''}${portraitImg(id, 'portrait sm', 'Normal', !!(only && !first && save && save.roster[id]?.shiny))}<span>${esc(only && !first ? monName(id) : DATA.species[id].n)}</span>${save && save.roster && save.roster[id] ? `<i>Lv${save.roster[id].lv} ${medalIcons(id)}</i>` : ''}${heldOfRoster(id) ? `<b class="pk-held" title="지닌 물건: ${esc(ITEMS[heldOfRoster(id)].n)}">${Gfx.iconHtml(heldOfRoster(id))}</b>` : ''}</${tile}>`).join('')}</div>`,
       onOpen: (box, m) => {
         const q = box.querySelector('#pk-q'), g = box.querySelector('#pk-g'), t = box.querySelector('#pk-t'), f = box.querySelector('#pk-f'), k = box.querySelector('.pk-k');
+        const pages = pageStarter && AgentTown.starterPicker(box);
         const filter = () => {
           const s = q.value.trim().toLowerCase();
           box.querySelectorAll('.pk').forEach(b => {
             b.style.display = (!s || b.dataset.s.includes(s)) && (!g.value || b.dataset.g === g.value) && (!t.value || b.dataset.t.split(',').includes(t.value)) && (!k || !k.value || b.dataset.k.split(',').includes(k.value))
               && (!f || !f.checked || isFav(+b.dataset.id)) ? '' : 'none';
           });
+          if (pages) pages.filter();
         };
+        if (pages) filter();
         q.oninput = filter; g.onchange = filter; t.onchange = filter; if (k) k.onchange = filter; if (f) f.onchange = filter;
         const resort = () => { const grid = box.querySelector('#pk-grid'); [...grid.children].sort((a, b) => order(+a.dataset.id, +b.dataset.id)).forEach(b => grid.appendChild(b)); };
         const so = box.querySelector('#pk-s'); if (so) so.onchange = () => { save.settings.pkSort = so.value; persist(); resort(); };
         if (back) box.querySelector('#pk-back').onclick = () => { UI.close(m); setTimeout(back, 0); };
-        box.querySelector('#pk-r').onclick = () => { const vis = [...box.querySelectorAll('.pk')].filter(b => b.style.display !== 'none'); if (vis.length) confirmPick(+pick(vis).dataset.id); };
+        box.querySelector('#pk-r').onclick = () => { const vis = pages ? pages.matches() : [...box.querySelectorAll('.pk')].filter(b => b.style.display !== 'none'); if (vis.length) confirmPick(+pick(vis).dataset.id); };
         const confirmPick = async id => {
           const d = DATA.species[id], st = calcStats(id, START_LEVEL, 31);
           const ok = await UI.confirm(esc(d.n), `<div class="center">${portraitImg(id, 'portrait big')}</div><p class="center">${typeBadges(d.t)}</p>
@@ -3619,7 +3632,7 @@ const Game = (() => {
           기다리는 동안에도 다른 던전은 탐험할 수 있어요.`, `You can <b>request a rescue</b>. ${Online.loggedIn() ? 'Post to the <b>rescue board</b> and other teams come to help, or ask <b>friends only</b> to get an SOS code' : 'Requesting gives you an SOS code'}. You wait without losing items or money until rescued.
           You can explore other dungeons while waiting.`)}</p>`,
         // 게시판 / 친구에게만 (v1.08): 친구끼리 코드로 구하려는 사람은 게시판에 올리지 않는다
-        choices: [...(Online.loggedIn() ? [{ label: L('📋 구조 게시판에 올리기', '📋 Post to the rescue board'), fn: () => createSOS(r, true) }, { label: L('👥 친구에게만 부탁하기 (SOS 코드)', '👥 Ask friends only (SOS code)'), fn: () => createSOS(r, false) }]
+        choices: [...(Online.loggedIn() ? [{ label: L('📋 구조 게시판에 올리기', '📋 Post to the rescue board'), human: true, fn: () => createSOS(r, true) }, { label: L('👥 친구에게만 부탁하기 (SOS 코드)', '👥 Ask friends only (SOS code)'), fn: () => createSOS(r, false) }]
           : [{ label: L('🆘 구조를 요청한다 (SOS 코드 만들기)', '🆘 Request a rescue (make an SOS code)'), fn: () => createSOS(r, false) }]), { label: L('포기하고 돌아간다', 'Give up and return'), fn: () => finishRun(r, 'faint') }],
         cancel: false,
       });
@@ -3736,6 +3749,10 @@ const Game = (() => {
         ${s.revived ? '' : `<div class="dim">🦨 ${L(`${sosAutoLeft(s) > 0 ? `${Math.ceil(sosAutoLeft(s) / 60000)}분 뒤에도` : '곧'} 구조하러 온 탐험대가 없으면 ${SOS_AUTO_NAME}가 대신 구조하러 와요.`, `If no team comes ${sosAutoLeft(s) > 0 ? `within ${Math.ceil(sosAutoLeft(s) / 60000)} min` : 'soon'}, ${SOS_AUTO_NAME} will come instead.`)}</div>`}</div>
         ${s.revived ? `<button class="btn sm" data-act="sos-resume">${L('이어서 탐험', 'Continue')}</button>` : `<button class="btn sm ghost" data-act="sos-show">${s.online && !Online.serverDown() ? L('자세히', 'Details') : L('SOS 코드', 'SOS code')}</button>` + (!s.online && Online.loggedIn() && !Online.serverDown() ? ` <button class="btn sm ghost" data-act="sos-post">${L('📋 게시판에 올리기', '📋 Post to the board')}</button>` : '') + ` <button class="btn sm ghost danger" data-act="sos-giveup">${L('포기', 'Give up')}</button>`}</div>`;
     }
+    for (const letter of pendingThanks()) {
+      h += `<div class="row"><span class="grow">💌 ${L('감사 편지', 'Thank-you letter')} → ${esc(letter.revived.from || L('구조해 준 탐험대', 'Rescue team'))}</span>
+        <button class="btn sm ghost" data-act="sos-thanks" data-agent-human data-arg="${esc(letter.docId || letter.id)}">${L('감사 편지 쓰기 (사람 확인 필요)', 'Write thank-you letter (human confirmation required)')}</button></div>`;
+    }
     if (Online.enabled()) h += Online.loggedIn()
       ? L('<div class="row"><span class="grow">📋 <b>구조 게시판</b> <span class="dim">다른 플레이어의 구조 요청을 골라서 구하러 갈 수 있어요.</span></span><button class="btn sm" data-act="sos-board">게시판 보기</button></div>', '<div class="row"><span class="grow">📋 <b>Rescue board</b> <span class="dim">Pick another player\'s rescue request and go save them.</span></span><button class="btn sm" data-act="sos-board">View board</button></div>')
       : L('<div class="row"><span class="grow dim">📋 로그인하면 구조 게시판에서 다른 플레이어를 구조하거나 구조 요청을 올릴 수 있어요.</span><button class="btn sm ghost" data-act="account">로그인</button></div>', '<div class="row"><span class="grow dim">📋 Sign in to rescue other players or post requests on the rescue board.</span><button class="btn sm ghost" data-act="account">Sign in</button></div>');
@@ -3808,47 +3825,82 @@ const Game = (() => {
     persist(); renderTown();
     await UI.alert(L('구조되었다!', 'Rescued!'), `<div class="center">${portraitImg(d.sp, 'portrait big', 'Happy', !!d.sh)} ${portraitImg(s.sp, 'portrait big', 'Joyous', s.shiny)}</div>
       <p class="center">${L(`${from ? `<b>${esc(from)}</b> 님` : '친구'}의 <b>${esc(spName(d.sp))}</b> Lv${d.lv} 덕분에 ${esc(jo(spName(s.sp), '이'))} 되살아났다!`, `${esc(spName(s.sp))} was revived thanks to ${from ? `<b>${esc(from)}</b>'s` : "your friend's"} <b>${esc(spName(d.sp))}</b> Lv${d.lv}!`)}</p>`);
+    if (save.sos !== s) return;
     // 코드로 구조됨 (v0.99): 감사 코드를 주고받지 않는다. 구조한 친구는 구조 보답을 이미 받았다
     if (!s.online) {
       UI.open({ title: L('구조되었다!', 'Rescued!'), html: L('<p class="dim">구조해 준 친구는 구조 보답을 이미 받았어요.</p>', '<p class="dim">Your friend already got their rescue reward.</p>'),
         choices: [{ label: L('쓰러진 층부터 이어서 탐험한다', 'Continue from the floor where you fainted'), fn: resumeSOS, def: true }, { label: L('나중에 (임무 탭에서 이어서 탐험)', 'Later (continue from the Missions tab)'), fn: () => {} }] });
       return;
     }
+    offerThanks(s);
+  }
+
+  // A deferred letter has no gift or delivery instructions. Only a native choice can enqueue it.
+  function pendingThanks() {
+    if (!window.AGENT_MODE) return [];
+    const s = save.sos;
+    const letters = Array.isArray(save.deferredThanks) ? save.deferredThanks.filter(t => t?.online && t.revived && t.id) : [];
+    if (s?.online && s.revived && !s.thx) letters.unshift(s);
+    return letters.filter(t => !AgentRescue.letterExpired(t));
+  }
+  function offerThanks(s) {
+    const from = s.revived.from;
+    const later = window.AGENT_MODE ? [{ label: L('나중에 (사람이 임무 탭에서 보내기)', 'Later (a person sends it from the Missions tab)'), fn: () => renderTown() }] : [];
     // 감사 선물 (선택). 선물을 받지 않는 탐험대면 감사 편지만
     if (s.revived.noGift) {
       UI.open({ title: L('💌 감사 편지', '💌 Thank-you letter'), html: L(`<p><b>${esc(from || '구조해 준 탐험대')}</b> 님은 감사 선물을 받지 않아요. 감사 편지만 보낼게요.</p>`, `<p><b>${esc(from || 'The team that rescued you')}</b> doesn't accept gifts. Only a thank-you letter will be sent.</p>`),
-        choices: [{ label: L('감사 편지를 보낸다', 'Send a thank-you letter'), fn: () => sendThanks(s, null) }, ...thanksLater()], cancel: false });
+        choices: [{ label: L('감사 편지를 보낸다', 'Send a thank-you letter'), human: true, fn: () => sendThanks(s, null) }, ...later], cancel: false });
       return;
     }
     const gifts = [...save.bag.map((b, i) => ({ id: b.id, from: 'bag', i })), ...Object.keys(save.storage).filter(id => save.storage[id] > 0).map(id => ({ id, from: 'storage' }))]
       .filter(g => ITEMS[g.id] && g.id !== 'quest');
     UI.open({
       title: L('💌 감사 선물', '💌 Thank-you gift'), wide: true,
-      html: s.online ? L('<p>구조해 준 탐험대에게 감사 편지와 함께 아이템 하나를 선물할 수 있어요. 상대의 창고로 들어갑니다.</p>', '<p>You can send the team that rescued you an item with your thank-you letter. It goes to their storage.</p>')
-        : L('<p>구조해 준 친구에게 아이템 하나를 선물할 수 있어요. 감사 코드를 보내면 친구의 창고로 들어갑니다.</p>', '<p>You can give the friend who rescued you an item. Send the thank-you code and it goes to their storage.</p>'),
-      choices: [{ label: s.online ? L('선물 없이 감사 편지만 보낸다', 'Send only a letter, no gift') : L('선물 없이 감사 코드만 보낸다', 'Send only a code, no gift'), fn: () => sendThanks(s, null) },
-        ...gifts.slice(0, 40).map(g => ({ label: `${ITEMS[g.id].icon} ${esc(ITEMS[g.id].n)} <span class="dim">(${g.from === 'bag' ? L('가방', 'bag') : L('창고', 'storage')})</span>`, fn: () => {
-          if (g.from === 'bag') save.bag.splice(g.i, 1); else { save.storage[g.id]--; if (save.storage[g.id] <= 0) delete save.storage[g.id]; }
-          sendThanks(s, g.id);
-        } })), ...thanksLater()],
+      html: (window.AGENT_MODE ? `<p>${L('받는 탐험대', 'Recipient')} · <b>${esc(from || L('구조해 준 탐험대', 'Rescue team'))}</b></p>` : '') +
+        L('<p>구조해 준 탐험대에게 감사 편지와 함께 아이템 하나를 선물할 수 있어요. 상대의 창고로 들어갑니다.</p>', '<p>You can send the team that rescued you an item with your thank-you letter. It goes to their storage.</p>'),
+      choices: [{ label: L('선물 없이 감사 편지만 보낸다', 'Send only a letter, no gift'), human: true, fn: () => sendThanks(s, null) },
+        ...gifts.slice(0, 40).map(g => ({ label: `${window.AGENT_MODE ? L('함께 보내기', 'Send with letter') + ' · ' : ''}${ITEMS[g.id].icon} ${esc(ITEMS[g.id].n)} <span class="dim">(${g.from === 'bag' ? L('가방', 'bag') : L('창고', 'storage')})</span>`, human: true, fn: () => sendThanks(s, g) })), ...later],
       cancel: false,
     });
   }
-  // AI·텍스트 모드 (fork): 감사 편지는 다른 플레이어에게 가는 메시지라 사람이 고른다. '나중에'를 고르면 임무 탭의 '이어서 탐험'에서 다시 묻는다 (receiveAOKAgain)
-  const thanksLater = () => (window.AGENT_MODE === true ? [{ label: L('나중에 (사람이 임무 탭에서 보내기)', 'Later (a person sends it from the Missions tab)'), fn: () => renderTown() }] : []);
+  function continueRescue() {
+    if (!inTown() || !save.sos?.revived || (window.AGENT_MODE && (sosAutoBusy || UI.isOpen()))) return false;
+    if (window.AGENT_MODE || save.sos.thx) resumeSOS();
+    else receiveAOKAgain();
+    return true;
+  }
   function receiveAOKAgain() {
     const s = save.sos; if (!s || !s.revived) return;
     if (!s.online) { s.thx = 'code'; persist(); return resumeSOS(); }   // 예전 코드 구조: 감사 코드 없이 바로
     UI.confirm(L('이어서 탐험', 'Continue'), L(`<p>구조해 준 ${s.online ? '탐험대에게 감사 편지를' : '친구에게 감사 코드를'} 보내지 않았어요. 선물 없이 감사 ${s.online ? '편지를 보내고' : '코드를 만들고'} 이어서 탐험할까요?</p>`, `<p>You haven't sent a thank-you ${s.online ? 'letter to the team' : 'code to your friend'} yet. ${s.online ? 'Send a letter' : 'Make a code'} without a gift and continue?</p>`), L('그렇게 한다', 'Do it'), L('그만둔다', 'Cancel'))
       .then(ok => { if (ok) sendThanks(s, null); });
   }
-  function sendThanks(s, itemId) {
+  function sendThanks(s, gift) {
+    const active = s === save.sos;
+    if (window.AGENT_MODE && AgentRescue.letterExpired(s)) {
+      renderTown();
+      UI.toast(L('게시판 요청이 만료되어 감사 편지를 보내지 않았어요.', 'The board request expired. No letter or gift was sent.'));
+      return;
+    }
+    if (s.thx || (!active && !pendingThanks().includes(s))) return;
+    const itemId = gift?.id || null;
+    if (gift) {
+      if (s.revived.noGift) return;
+      if (gift.from === 'bag') {
+        if (save.bag[gift.i]?.id !== itemId) return;
+        save.bag.splice(gift.i, 1);
+      } else {
+        if (!(save.storage[itemId] > 0)) return;
+        if (--save.storage[itemId] === 0) delete save.storage[itemId];
+      }
+    }
     if (s.online) {
+      if (!active) save.deferredThanks = save.deferredThanks.filter(t => t !== s);
       save.thxQueue = [...(save.thxQueue || []), { id: s.docId || s.id, item: itemId }];
       s.thx = 'online'; persist(); renderTown();
       flushThanks().catch(e => console.warn('감사 편지는 다음에 다시 보냅니다', e));
       UI.open({ title: L('💌 감사 편지', '💌 Thank-you letter'), html: `<p>${L(`${s.revived && s.revived.from ? `<b>${esc(s.revived.from)}</b> 님에게` : '구조해 준 탐험대에게'} 감사 편지를 보냈어요.`, `Sent a thank-you letter to ${s.revived && s.revived.from ? `<b>${esc(s.revived.from)}</b>` : 'the team that rescued you'}.`)}${itemId ? ` ${L('선물', 'Gift')}: ${ITEMS[itemId].icon} ${esc(ITEMS[itemId].n)}` : ''}</p>`,
-      choices: [{ label: L('쓰러진 층부터 이어서 탐험한다', 'Continue from the floor where you fainted'), fn: resumeSOS }], cancel: () => renderTown() });
+      choices: active ? [{ label: L('쓰러진 층부터 이어서 탐험한다', 'Continue from the floor where you fainted'), fn: resumeSOS }] : [{ label: L('닫기', 'Close') }], cancel: () => renderTown() });
       return;
     }
     const code = Codes.encode('thx', { id: s.id, item: Codes.itemToNum(itemId) });
@@ -3872,6 +3924,11 @@ const Game = (() => {
     save.current = s.sp;
     // 동료도 다시 함께 (구조되어 모두 기운을 되찾았다)
     const run = { dungeon: s.dungeon, floor: s.floor, mode: 'normal', p, bag: s.snap.bag, money: s.snap.money, done: s.snap.done || [], party: partyList().map(makePartner), stats: s.snap.stats || null };
+    if (window.AGENT_MODE && s.online && !s.thx) {
+      const { from, noGift } = s.revived;
+      save.deferredThanks = pendingThanks().map(t => t === s
+        ? { id: s.docId || s.id, online: true, revived: { from, noGift } } : t);
+    }
     save.sos = null; persist();
     UI.closeAll();
     show('dungeon-screen');
@@ -3951,7 +4008,7 @@ const Game = (() => {
     persist(); renderTown();
     const [SKUNK, ZUBAT] = SOS_AUTO_TEAM, dg = dungeonById(s.dungeon);
     markEvent('skunk');
-    await Story.play(skunkScene(spName(s.sp), `${dg ? dg.n + ' ' : ''}${s.floor}F`), { bgm: 'teamskull' });
+    await Story.play(skunkScene(spName(s.sp), `${dg ? dg.n + ' ' : ''}${s.floor}F`), { bgm: 'teamskull', passage: true });
     sosAutoBusy = false;
     if (save.sos !== s) return;
     UI.open({
@@ -4317,7 +4374,7 @@ const Game = (() => {
   // 상점 기술머신 분류 (다음 진열부터)
   function setTmFocus(v) { save.tmFocus = v || null; persist(); UI.toast(v ? L('다음 진열부터 그 분류의 기술머신만 나와요. (🔄 새로고침하거나 다음 날)', 'From the next restock, only TMs of that category appear. (🔄 reroll or the next day)') : L('기술머신 분류를 고르지 않았어요.', 'No TM category chosen.')); }
   function setMissionFocus(id) { save.missionFocus = id || null; persist(); UI.toast(id ? L(`${dungeonById(id).n}의 의뢰가 더 자주 붙어요. (다음 새 의뢰부터)`, `Requests for ${dungeonById(id).n} appear more often. (from the next new requests)`) : L('자주 뜨는 지역을 해제했어요.', 'Cleared the preferred area.')); }
-  return { endlessAlly, setJunkLeave, missionText, eventList, playEvent, persist, rescueNow, rescueDialog, poke: () => { lastInput = Date.now(); if (idle) wakeIdle(); }, missionAlert, logSale, setTmFocus, shinyOk, setMissionFocus, hasClears, medalSection, dexMedals, askUpdate, recruit, unlockShiny, showMissions, importSave, noteShiny, boot, endRun, saveRunSnapshot, dungeonMenu, setSetting, renderTown, get save() { return save; }, setTab(t) { tab = t; renderTown(); } };
+  return { endlessAlly, setJunkLeave, missionText, eventList, playEvent, persist, rescueNow, rescueDialog, continueRescue, poke: () => { lastInput = Date.now(); if (idle) wakeIdle(); }, missionAlert, logSale, setTmFocus, shinyOk, setMissionFocus, hasClears, medalSection, dexMedals, askUpdate, recruit, unlockShiny, showMissions, importSave, noteShiny, boot, endRun, saveRunSnapshot, dungeonMenu, setSetting, renderTown, get save() { return save; }, setTab(t) { tab = t; renderTown(); } };
 })();
 
 window.addEventListener('DOMContentLoaded', () => {

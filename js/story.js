@@ -58,6 +58,17 @@ const Story = (() => {
         if (i >= lines.length) { end(); return; }
         show();
       };
+      // One passage per rescue scene. Its caller still owns all subsequent decisions.
+      if (window.AGENT_MODE && opts.passage) {
+        const html = lines.map(([sp, , text]) => {
+          const { name } = who(sp, opts.boss);
+          return `<p>${name ? `<b>${esc(name)}</b> · ` : ''}${esc(fill(text, vars))}</p>`;
+        }).join('');
+        m = UI.open({ title: L('구조 이야기', 'Rescue story'), html, cancel: false,
+          choices: [{ label: L('계속', 'Continue'), fn: end }] });
+        watch = setInterval(() => { if (!m.el.isConnected) end(); }, 400);
+        return;
+      }
       m = UI.open({
         html: `<div class="story-line"><div class="story-pt"></div><div class="story-txt"><div class="story-name"></div><div class="story-say"></div><span class="story-more">▼</span></div></div>`,
         choices: [{ label: L('다음', 'Next'), keep: true, fn: next }, { label: L('⏭ 스킵', '⏭ Skip'), fn: end }],

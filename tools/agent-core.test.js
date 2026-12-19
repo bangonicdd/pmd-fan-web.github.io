@@ -107,7 +107,7 @@ test('행동: 기술은 대상별 버튼, PP가 없으면 이유', () => {
 test('행동: 도구 사용·던지기 대상·계단 이동', () => {
   const acts = A.actions(snap());
   assert.ok(find(acts, '사용: 오렌열매'));
-  assert.deepEqual(find(acts, '던지기: 돌멩이 ×5 → 꼬렛').act, { t: 'throw', slot: 1, dir: 2 });
+  assert.deepEqual(find(acts, '돌멩이 던지기 → 꼬렛 E1 (동)').act, { t: 'throw', slot: 1, dir: 2 });
   assert.match(acts.find(a => a.act.t === 'stairs').label, /계단으로 이동 \(자동, 거리 4\)/);
   const hidden = A.actions(snap({ stairs: { hidden: true } })).find(a => a.act.t === 'stairs');
   assert.equal(hidden.disabled, true);
@@ -219,7 +219,7 @@ test('all automatic inputs share the 40% cutoff and continuing hazards', () => {
 test('a line can be clear for a throw but too long for a projectile', () => {
   const s = snap(), m = s.mons[0];
   Object.assign(m, { aligned: true, inLine: false, throwReach: true, dist: 6 });
-  assert.match(A.monLine(m), /직선 위 동.*기술 닿지 않음.*던지기 닿음/);
+  assert.match(A.monLine(m, { lineRange: 5, throwRange: 10 }), /직선 위 동.*기술 사거리 밖.*던지기 닿음/);
   s.moves[0].rangeLabel = 'Front 2';
   assert.match(A.actions(s).find(a => a.act.t === 'skill').label, /Front 2/);
   assert.deepEqual(A.actions(s).filter(a => a.act.t === 'throw').map(a => a.act.slot), [1]);
@@ -360,7 +360,38 @@ test('English labels, readiness and warnings retain the same action keys and tar
   assert.match(en.humanOnly('Rescue board', ''), /Public post/);
   const keys = core => JSON.stringify(core.stateJson(s).actions.map(({ act: { why, ...act } }) => act));
   assert.equal(keys(en), keys(A));
-  assert.match(en.actions(s).find(a => a.act.t === 'throw').label, /Throw: .*E1 \(east\)/);
+  assert.match(en.actions(s).find(a => a.act.t === 'throw').label, /Throw 돌멩이 at 꼬렛 E1 \(east\)/);
+});
+
+test('empty moves retain their native direction, block and PP details', () => {
+  const s = snap();
+  s.moves = ['f', 'p', 'r', 's'].map((range, slot) => ({ ...s.moves[0], range, slot, targets: [] }));
+  const moves = A.actions(s).filter(a => a.act.t === 'skill');
+  assert.deepEqual(moves.map(a => a.act.dir), [2, 2, undefined, undefined]);
+  for (const move of moves.slice(0, 3)) assert.match(move.label, /^전기쇼크 · 보이는 대상 없음.*보통 PP 1 소모.*PP 10\/30/);
+  assert.match(moves[0].label, /동쪽으로 사용/);
+  assert.doesNotMatch(moves[2].label, /쪽으로 사용/);
+  assert.doesNotMatch(moves[3].label, /대상 없음/);
+  s.moves[0].block = 'PP 없음';
+  const blocked = A.actions(s).find(a => a.act.t === 'skill');
+  assert.equal(blocked.why, 'PP 없음');
+  assert.doesNotMatch(blocked.label, /쪽으로 사용/);
+});
+
+test('a blocked corner warns on both controls while a forward attack stays legal', () => {
+  const s = snap();
+  s.dirs[1].creature = s.dirs[2].creature;
+  s.dirs[2].creature = null;
+  s.dirs[1].diag = false;
+  s.me.dir = 1;
+  const acts = A.actions(s);
+  const bump = acts.find(a => a.act.t === 'move' && a.act.dir === 1);
+  const forward = acts.find(a => a.act.t === 'attack');
+  assert.ok(bump.disabled && !forward.disabled);
+  assert.match(bump.why, /벽 모서리.*기본 공격.*기술/);
+  assert.ok(forward.label.includes(bump.why));
+  assert.doesNotMatch(forward.label, /앞에 적 없음/);
+  assert.deepEqual(forward.act, { t: 'attack' });
 });
 
 test('automation edits validate every field atomically and never alter defaults', () => {
