@@ -5,7 +5,8 @@ const path = require('node:path');
 
 async function titlePage(browser, mode, lang, beforeLoad) {
   const page = await browser.newPage({ serviceWorkers: 'block' });
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(10000);
+  page.setDefaultNavigationTimeout(30000);
   page.on('pageerror', e => { throw e; });
   const root = path.resolve(__dirname, '..');
   await page.route('**/*', route => {

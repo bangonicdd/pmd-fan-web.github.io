@@ -135,8 +135,8 @@ test('안전 멈춤: HP 40% 이하', () => {
   assert.match(A.safetyStop(safe({ hp: 10 }), safe({ hp: 12 })), /40% 이하/);
 });
 test('안전 멈춤: 새 상태이상·새 효과', () => {
-  assert.match(A.safetyStop(safe(), safe({ status: 'psn' })), /새 상태이상: 독/);
-  assert.match(A.safetyStop(safe({ status: 'psn' }), safe({ status: 'psn' })), /독.*보이는 적 없음/);
+  assert.match(A.safetyStop(safe(), safe({ status: 'cnf' })), /새 상태이상: 혼란/);
+  assert.match(A.safetyStop(safe({ status: 'cnf' }), safe({ status: 'cnf' })), /상태이상: 혼란/);
   assert.match(A.safetyStop(safe(), safe({ effects: ['도발'] })), /새 효과: 도발/);
 });
 test('안전 멈춤: 새 적, 가까워진 잠든 적', () => {
@@ -208,12 +208,28 @@ test('all automatic inputs share the 40% cutoff and continuing hazards', () => {
     assert.equal(offered, !A.autoBlock(s, 'fight'));
   }
   s.mons = [];
-  s.me.status = 'psn';
-  for (const t of ['explore', 'fight', 'rest', 'travel']) assert.match(A.autoBlock(s, t), /독/);
+  s.me.status = 'cnf';
+  for (const t of ['explore', 'fight', 'rest', 'travel']) assert.match(A.autoBlock(s, t), /혼란/);
   assert.deepEqual(A.actions(s).filter(a => a.act.t === 'stairs').map(a => a.disabled), [true]);
   assert.ok(A.stateJson(s).actions.some(a => a.act.t === 'wait'));
   s.me.status = 'slp';
   assert.ok(!A.stateJson(s).actions.some(a => a.act.t === 'use'));
+});
+
+test('Paralysis and Poison permit automatic actions while independent stops still apply', () => {
+  for (const status of ['par', 'psn']) {
+    const s = snap({ mons: [] });
+    Object.assign(s.me, { status, statusT: 15 });
+    assert.equal(A.safetyStop(safe(), safe({ status })), null);
+    assert.equal(A.safetyStop(safe({ status }), safe({ status })), null);
+    for (const kind of ['explore', 'rest', 'travel']) assert.equal(A.autoBlock(s, kind), '');
+    assert.match(A.autoBlock(s, 'fight'), /적이 안 보임/);
+    s.mons = [snap().mons[0]];
+    assert.equal(A.autoBlock(s, 'fight'), '');
+    assert.match(A.autoBlock(s, 'rest'), /적이 보임/);
+    s.me.hp = 1;
+    for (const kind of ['explore', 'fight', 'rest', 'travel']) assert.match(A.autoBlock(s, kind), /HP/);
+  }
 });
 
 test('a line can be clear for a throw but too long for a projectile', () => {
@@ -356,7 +372,7 @@ test('English labels, readiness and warnings retain the same action keys and tar
   assert.match(en.itemHint('blast'), /60 fixed damage.*1 tile.*direction you face.*diagonals.*Damp.*Throwing.*no explosion/);
   assert.equal(en.signal({ inDungeon: true, idle: true, turn: 9 }), 'Turn 9 complete, waiting for input');
   assert.match(en.statusLines(s).join(' '), /facing east.*Weather and terrain: Clear/);
-  assert.match(en.safetyStop(safe(), safe({ status: 'psn' })), /Poisoned.*no visible enemies/);
+  assert.match(en.safetyStop(safe(), safe({ status: 'cnf' })), /New condition: Confused/);
   assert.match(en.humanOnly('Rescue board', ''), /Public post/);
   const keys = core => JSON.stringify(core.stateJson(s).actions.map(({ act: { why, ...act } }) => act));
   assert.equal(keys(en), keys(A));

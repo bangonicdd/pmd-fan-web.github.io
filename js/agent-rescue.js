@@ -4,8 +4,8 @@
 const AgentRescue = (() => {
   function notice(s) {
     if (!s || s.revived) return null;
-    return L('구조를 기다리는 동안 탐험 중 보관된 아이템은 마을 가방과 따로 있어요. 완료한 목표도 무사히 돌아올 때까지 진행 중으로 보일 수 있어요.',
-      'While awaiting rescue, items kept for this run are separate from the town bag. Completed objectives may still appear active until you return successfully.');
+    return L('구조를 기다리는 동안 탐험 중 보관된 아이템은 마을 가방과 따로 있어요. 이어서 탐험하면 마을 가방의 아이템은 모두 창고로 가고, 쓰러졌을 때의 가방이 복원돼요. 완료한 목표도 무사히 돌아올 때까지 진행 중으로 보일 수 있어요.',
+      'While awaiting rescue, items kept for this run are separate from the town bag. Continue sends everything in your town bag to Storage and restores your run bag. Completed objectives may still appear active until you return successfully.');
   }
 
   // postSOS stamps the document ID at posting, which can be later than the original SOS.

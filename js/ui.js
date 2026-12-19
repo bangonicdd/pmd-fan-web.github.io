@@ -20,6 +20,7 @@ const UI = (() => {
     box.className = 'modal pmd-box' + (opts.wide ? ' wide' : '');
     box.innerHTML = (opts.title ? `<div class="modal-title">${opts.title}</div>` : '') + (opts.html ? `<div class="modal-body">${opts.html}</div>` : '');
     const m = { el, box, opts, sel: 0, items: [], t0: performance.now() };
+    if (window.AGENT_MODE && document.activeElement?.closest('#town-screen.active')) m.townOpener = document.activeElement;
     // 닫을 수 있는 창에는 ✕ 버튼 (휴대폰에는 Esc 키가 없다)
     if (opts.cancel !== false) {
       const x = document.createElement('button');
@@ -66,6 +67,7 @@ const UI = (() => {
     if (i >= 0) stack.splice(i, 1);
     m.el.remove();
     syncDialogs();
+    if (!stack.length && m.townOpener?.isConnected) m.townOpener.focus({ preventScroll: true });
   }
   function choose(m, i) {
     if (window.AGENT_MODE && stack[stack.length - 1] !== m) return;
@@ -109,7 +111,13 @@ const UI = (() => {
         if (m.opts.cancel !== false) cancel(m);
         break;
       default:
-        if (/^Digit[1-9]$/.test(e.code)) { const i = +e.code.slice(5) - 1; if (i < n && performance.now() - m.t0 >= 300) choose(m, i); }
+        if (/^Digit[1-9]$/.test(e.code)) {
+          const i = +e.code.slice(5) - 1;
+          if (i < n && performance.now() - m.t0 >= 300) {
+            if (window.AGENT_MODE) chooseTop(i);
+            else choose(m, i);
+          }
+        }
         else return true;
     }
     e.preventDefault();
@@ -134,7 +142,12 @@ const UI = (() => {
     setTimeout(() => t.remove(), 2100);
   }
   // AI·텍스트 모드 (js/agent.js): 맨 위 창의 선택지를 이름으로 고른다 (사람의 실수 클릭을 막는 0.3초 대기는 두지 않는다)
-  const chooseTop = i => { const m = stack[stack.length - 1]; if (!m || !m.opts.choices || !m.opts.choices[i] || m.opts.choices[i].disabled) return false; choose(m, i); return true; };
+  const chooseTop = i => {
+    const m = stack[stack.length - 1], choice = m?.opts.choices?.[i];
+    if (!Number.isInteger(i) || !choice || choice.disabled || UI.agentChoiceAllowed?.(m, i) === false) return false;
+    choose(m, i);
+    return true;
+  };
   const cancelTop = () => { const m = stack[stack.length - 1]; if (!m || m.opts.cancel === false) return false; cancel(m); return true; };
   return { open, close, key, isOpen, confirm, alert, toast, closeAll, top: () => stack[stack.length - 1], chooseTop, cancelTop };
 })();

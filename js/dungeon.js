@@ -1798,6 +1798,7 @@ const Dungeon = (() => {
       if (c.stTick % 2 === 0) {
         const at = Math.max(T.cursor, T.moveEnd);
         if (c.player || seen(c)) log(L(`${jo(nm(c), '은')} ${c.status === 'psn' ? '독' : '화상'} 데미지를 입었다.`, `${nm(c)} is hurt by its ${c.status === 'psn' ? 'poison' : 'burn'}.`), at, 'st-' + c.status);
+        if (c.player && c.status === 'psn' && D.auto?.agent) D.auto.poisonTick = true;
         damage(c, Math.max(1, Math.floor(pctDmg(c, 1 / 14) * (heldOf(c).orb === c.status ? ORB_STATUS_DMG : 1))), null, at, { cause: STATUS_NAMES[c.status] });
       }
     }
@@ -3348,6 +3349,10 @@ const Dungeon = (() => {
     const id = Game.save.settings.quickItem;
     if (!id || !ITEMS[id]) { log(L('가방에서 아이템을 고른 뒤 "빠른 사용으로 등록"을 누르세요.', 'Pick an item in the bag and press "Set as quick use".'), now()); return; }
     const it = ITEMS[id], p = P();
+    if (agentMode() && p.status === 'slp' && !it.held) {
+      log(L('잠들어 있어 빠른 사용을 할 수 없다.', 'Cannot use a quick item while asleep.'), now());
+      return;
+    }
     // 지닌 물건 (v0.92): 지금 지닌 물건과 바꾼다. 이미 지니고 있으면 바꾸기 전에 지니던 물건으로 되돌린다 (친구리본 ↔ 원래 도구)
     if (it.held && p.held === id) {
       const back = p.quickPrev && run.bag.findIndex(b => b.id === p.quickPrev);
@@ -3384,14 +3389,15 @@ const Dungeon = (() => {
   function itemMenu(i) {
     const b = run.bag[i], it = ITEMS[b.id];
     const ch = [];
-    if (it.use && it.use !== 'none') ch.push({ label: L('사용한다', 'Use'), fn: () => useAct(i) });
+    const sleepBlock = agentMode() && P().status === 'slp' ? { disabled: true, sub: L('잠들어 있음', 'Asleep') } : {};
+    if (it.use && it.use !== 'none') ch.push({ label: L('사용한다', 'Use'), ...sleepBlock, fn: () => useAct(i) });
     if (ALLY_USES.includes(it.use) && liveAllies().length) ch.push({ label: L('🤝 동료에게 쓴다', '🤝 Use on a teammate'), fn: () => pickAllyFor(i, () => itemMenu(i)) });
     if (b.id === 'reviver' && downAllies().length) ch.push({ label: L('🌰 쓰러진 동료를 되살린다', '🌰 Revive a fainted teammate'), fn: () => pickReviveFor(i, () => itemMenu(i)) });
     if (it.held) {
       if (liveAllies().length) ch.push({ label: L('지니게 한다 (누구에게?)', 'Hold (who?)'), fn: () => pickHolder(i, () => itemMenu(i)) });
       else ch.push({ label: L('지니게 한다', 'Hold'), disabled: !!heldBlockReason(P().baseAbility ?? P().ability, b.id), sub: heldBlockReason(P().baseAbility ?? P().ability, b.id), fn: () => equipHeld(i) });
     }
-    ch.push({ label: L('던진다', 'Throw'), fn: () => act({ t: 'item', slot: i, mode: 'throw' }) });
+    ch.push({ label: L('던진다', 'Throw'), ...sleepBlock, fn: () => act({ t: 'item', slot: i, mode: 'throw' }) });
     const fav = Game.save.settings.quickItem === b.id;
     ch.push({ label: fav ? L('⭐ 빠른 사용 해제', '⭐ Remove from quick use') : L(`⭐ 빠른 사용으로 등록 (T 키 / 버튼으로 바로 ${quickVerb(b.id)})`, `⭐ Set as quick use (T key / button to ${quickVerb(b.id)})`), fn: () => {
       Game.setSetting('quickItem', fav ? null : b.id); quickCache = '';
@@ -3446,7 +3452,12 @@ const Dungeon = (() => {
     if (!a) return;
     if (a.agent && ruleStop(checkAuto(a.kind, true))) return;
     const chip = D.wxChip || 0; D.wxChip = 0;   // 모래바람 데미지는 '공격을 받았다'로 치지 않는다 (HP가 위험해지면 멈춘다)
-    if ((p.hp + chip < a.hp || (chip && p.hp <= p.maxhp * DANGER_HP)) && a.kind !== 'fight') { stopAuto(p.belly <= 0 ? L('배가 고파서 HP가 줄고 있다! 무언가 먹어야 한다.', 'Hunger is draining HP! Eat something.') : L('공격을 받았다!', 'You were attacked!')); return; }
+    if ((p.hp + chip < a.hp || (chip && p.hp <= p.maxhp * DANGER_HP)) && a.kind !== 'fight') {
+      if (a.poisonTick && !hostilesVisible().length) stopAuto(L('독으로 HP가 줄었다. 보이는 적은 없다.', 'Poison drained HP. No visible enemies.'));
+      else stopAuto(p.belly <= 0 ? L('배가 고파서 HP가 줄고 있다! 무언가 먹어야 한다.', 'Hunger is draining HP! Eat something.') : L('공격을 받았다!', 'You were attacked!'));
+      return;
+    }
+    if (a.poisonTick) a.poisonTick = false;
     a.hp = p.hp;
     if (++a.n > 800) { stopAuto(); return; }
     if (a.kind === 'fight') { autoFight(); D.auto = null; return; }
@@ -4015,6 +4026,7 @@ const Dungeon = (() => {
     if (!D) return;
     if (agentMode() && (e.code === 'Tab' || e.ctrlKey || e.metaKey || e.altKey)) return;
     if (agentBlocked()) return;
+    if (agentMode() && e.target?.closest?.('#agent-inspect input')) return;
     if (agentMode() && e.target?.closest?.('#agent-panel') && ['Enter', 'NumpadEnter', 'Space'].includes(e.code)) return;
     // 키로 연 창은 같은 키를 다시 누르면 닫는다 (v1.10). 그 창에서 더 연 창(가방의 아이템 메뉴 등)도 함께
     if (winKey && winKey.m && !winKey.m.el.isConnected) winKey = null;   // 그 키로 연 창이 이미 닫혔다 (Esc·✕ 등)
@@ -4149,15 +4161,22 @@ const Dungeon = (() => {
       title: L('🔍 조사', '🔍 Look'), wide: true,
       html: `<h3>${L('보이는 포켓몬', 'Pokémon in sight')} <span class="dim">(${foes.length})</span></h3>${foes.map(creatureInfo).join('') || `<p class="dim">${L('지금 보이는 포켓몬이 없다.', 'No Pokémon in sight.')}</p>`}
         <h3>${L('탐험대', 'Your team')}</h3>${mine.map(creatureInfo).join('')}
-        <p class="dim">${L('아이템·함정·바닥은 "칸 고르기"를 누른 뒤 화면의 칸을 누르면 조사할 수 있어요. (우클릭으로도 조사)', 'To look at items, traps or the floor, press "Pick a tile" and tap a tile on screen. (Right-click works too)')}</p>`,
-      choices: [{ label: L('칸 고르기 (화면의 칸을 눌러 조사)', 'Pick a tile (tap a tile to look)'), fn: () => { D.lookNext = true; updateLookBtn(); log(L('조사할 칸을 누르세요.', 'Tap a tile to look at.'), now()); } }, { label: L('닫기', 'Close'), fn: () => {} }],
+        <p class="dim">${agentMode() ? L('칸 고르기를 누른 뒤 조사할 칸의 X, Y 좌표를 입력하세요.', 'Choose Pick a tile, then enter its X and Y coordinates.')
+          : L('아이템·함정·바닥은 "칸 고르기"를 누른 뒤 화면의 칸을 누르면 조사할 수 있어요. (우클릭으로도 조사)', 'To look at items, traps or the floor, press "Pick a tile" and tap a tile on screen. (Right-click works too)')}</p>`,
+      choices: [{ label: agentMode() ? L('칸 고르기', 'Pick a tile') : L('칸 고르기 (화면의 칸을 눌러 조사)', 'Pick a tile (tap a tile to look)'), fn: () => {
+        D.lookNext = true; updateLookBtn();
+        log(agentMode() ? L('조사할 칸의 좌표를 입력하세요.', 'Enter the tile coordinates.') : L('조사할 칸을 누르세요.', 'Tap a tile to look at.'), now());
+      } }, { label: L('닫기', 'Close'), fn: () => {} }],
     });
   }
   function updateLookBtn() { document.querySelector('#actions [data-k=look]')?.classList.toggle('on', !!(D && D.lookNext)); }
   function lookAt(e) {
     const { x, y } = tileFromEvent(e);
+    inspectTile(x, y);
+  }
+  function inspectTile(x, y) {
     if (!inb(x, y) || !D.explored[idx(x, y)]) { UI.alert(L('조사', 'Look'), L('<p>아직 가 보지 않은 곳이라 알 수 없다.</p>', "<p>You haven't been there, so you can't tell.</p>")); return; }
-    const vis = D.visible[idx(x, y)], rows = [];
+    const vis = D.visible[idx(x, y)] === 1, rows = [];
     const c = vis ? creatureAt(x, y) : null;
     if (c) rows.push(creatureInfo(c));
     const it = itemAt(x, y);
@@ -4185,10 +4204,12 @@ const Dungeon = (() => {
   // 쓰러졌을 때: 바로 끝내지 않고 마지막 메시지를 보여준다 (무엇에 맞고 쓰러졌는지)
   function faintReport() {
     const rows = LOG.slice(-25), end = () => Game.endRun('faint');
+    const label = agentMode() && runAllowsRescue(run) && !Game.save.sos
+      ? L('확인 · 다음 화면에서 SOS 또는 포기 선택', 'OK · Next, choose SOS or Give up') : L('확인', 'OK');
     UI.open({
       title: L('💀 쓰러지고 말았다...', '💀 You fainted...'), wide: true,
       html: `<p class="dim">${L('쓰러지기 직전의 메시지', 'Messages just before fainting')}</p><div class="log-history">${rows.map(l => `<div${l.cls ? ` class="${l.cls}"` : ''}>${esc(l.text)}</div>`).join('')}</div>`,
-      choices: [{ label: L('확인', 'OK'), fn: end }], cancel: end,
+      choices: [{ label, fn: end }], cancel: end,
       onOpen: box => { const h = box.querySelector('.log-history'); if (h) h.scrollTop = h.scrollHeight; },
     });
   }
@@ -5074,8 +5095,9 @@ const Dungeon = (() => {
       account: typeof Online !== 'undefined' && Online.enabled() && Online.loggedIn() ? Online.name() : null,
       party: (run.party || []).map(a => ({ name: creatureName(a), lv: a.lv, hp: a.fainted ? 0 : a.hp, maxhp: a.maxhp, fainted: !!a.fainted, x: a.x, y: a.y, status: a.status || null })),
       boss: null,
-      stairs: D.stairsHidden ? { hidden: true } : stairsKnown ? { x: D.stairs.x, y: D.stairs.y, dist: cheb(D.stairs, p), here: D.stairs.x === p.x && D.stairs.y === p.y } : null,
+      stairs: D.stairsHidden ? { hidden: true } : stairsKnown ? { x: D.stairs.x, y: D.stairs.y, dist: cheb(D.stairs, p), here: D.stairs.x === p.x && D.stairs.y === p.y, noted: !!D.stairsNoted } : null,
       map: { x0, y0, rows, coverage: Math.round(revealed * 1000 / D.explored.length) / 10 },
+      pickingTile: !!D.lookNext,
       mons: D.mons.filter(m => m.hp > 0 && seen(m)).map(m => agentCreature(m, p)),
       items: D.items.filter(i => D.visible[idx(i.x, i.y)] === 1).map(i => ({ x: i.x, y: i.y, name: i.money ? L('돈', 'Money') : ITEMS[i.id] ? ITEMS[i.id].n : String(i.id), n: i.n || 1, money: i.money || 0, price: i.price || 0, dist: cheb(i, p) })),
       traps: D.traps.filter(t => t.seen && D.explored[idx(t.x, t.y)]).map(t => ({ x: t.x, y: t.y, name: TRAPS[t.kind] ? TRAPS[t.kind].n : t.kind, dist: cheb(t, p) })),
@@ -5137,6 +5159,7 @@ const Dungeon = (() => {
     if (('dir' in a || ['move', 'face', 'throw'].includes(a.t)) && !valid(a.dir, DIRS.length)) return invalid(L('잘못된 방향', 'Invalid direction'));
     if (a.t === 'skill' && !valid(a.slot, p.moves.length)) return invalid(L('잘못된 기술 칸', 'Invalid move slot'));
     if (['drop', 'use', 'hold', 'throw'].includes(a.t) && !valid(a.slot, run.bag.length)) return invalid(L('잘못된 가방 칸', 'Invalid bag slot'));
+    if (a.t === 'throw' && p.status === 'slp') return invalid(L('잠들어 있음', 'Asleep'));
     if (a.t === 'use' && ITEMS[run.bag[a.slot].id]?.use === 'ppOne' && !valid(a.move, p.moves.length)) return invalid(L('회복할 기술을 고른다', 'Choose a move to restore PP'));
     const snap = agentSnapshot();
     // The panel groups duplicates, but an explicit native slot is still a valid target.
@@ -5151,7 +5174,15 @@ const Dungeon = (() => {
     const turn = D.turn;
     const autoResult = () => D.auto || D.turn !== turn || UI.isOpen() ? { ok: true, noTurn: UI.isOpen() && D.turn === turn } : invalid(L('안전하게 할 수 있는 자동 행동이 없다', 'No safe auto action available'));
     switch (a.t) {
-      case 'move': return r(act({ t: 'move', dir: a.dir }) || UI.isOpen());
+      case 'move': {
+        // Talking to a rescue target completes the mission without a turn.
+        // Its dialog is queued and may not be open until the next frame.
+        const completed = run.done.length;
+        const used = act({ t: 'move', dir: a.dir });
+        if (!used && run.done.length > completed)
+          return { ok: true, noTurn: true, why: L('임무 완료 · 턴을 쓰지 않았다', 'Mission complete · No turn spent') };
+        return r(used || UI.isOpen());
+      }
       case 'face': p.dir = a.dir; return { ok: true, noTurn: true };
       case 'attack': if (a.dir != null) p.dir = a.dir; return r(act({ t: 'attack' }));
       case 'skill': if (a.dir != null) { p.dir = a.dir; return r(act({ t: 'skill', slot: a.slot, autoFace: false })); } return r(act({ t: 'skill', slot: a.slot }));
@@ -5165,6 +5196,17 @@ const Dungeon = (() => {
         equipHeld(a.slot); return { ok: true, noTurn: true };
       }
       case 'pick': return r(act({ t: 'foot', mode: 'pick' }));
+      case 'look':
+        D.lookNext = false; updateLookBtn();
+        toggleLook();
+        return { ok: true, noTurn: true };
+      case 'missions': Game.showMissions(); return { ok: true, noTurn: true };
+      case 'inspect':
+        if (!Number.isInteger(a.x) || !Number.isInteger(a.y) || !inb(a.x, a.y))
+          return invalid(L('잘못된 좌표', 'Invalid coordinates'));
+        D.lookNext = false; updateLookBtn();
+        inspectTile(a.x, a.y);
+        return { ok: true, noTurn: true };
       case 'stairs': tryStairs(); return autoResult();
       case 'explore': case 'rest': case 'fight': startAuto(a.t); return autoResult();
     }

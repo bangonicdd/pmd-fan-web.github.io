@@ -70,22 +70,39 @@ const AgentView = (() => {
         if (!item) return;
         label = `${label.replace(/ ×\d+$/, '')} ×${item.n}`;
       }
-      rows.push({ i, label, sub: AgentCore.plain(c.sub || ''), disabled: !!c.disabled, ...(c.human ? { human: true } : {}) });
+      rows.push({ i, label, sub: AgentCore.plain(c.sub || ''), disabled: !!c.disabled, human: c.human });
     });
     return rows;
   }
-  function view() {
-    const top = UI.top(), snap = Dungeon.floor ? D().snapshot() : null;
-    if (snap) snap.learnedMoves = [...learnedMoves];
-    const modal = top ? {
+  function readDialog(top, snap) {
+    const buttons = bodyButtons(top);
+    const modal = {
       title: AgentCore.plain(top.box.querySelector('.modal-title')?.textContent || ''),
       body: AgentCore.plain(top.box.querySelector('.modal-body')?.innerText || top.box.querySelector('.modal-body')?.textContent || ''),
       choices: dialogChoices(top.opts.choices || [], snap),
       cancel: top.opts.cancel !== false,
-      buttons: bodyButtons(top).slice(0, BTN_MAX).map((b, k) => ({ k, label: AgentCore.plain(b.dataset.agentLabel || b.textContent || b.title || b.getAttribute('aria-label') || '') || L('(이름 없는 버튼)', '(unnamed button)'), human: b.hasAttribute('data-agent-human'), disabled: !!b.disabled || b.hasAttribute('data-agent-human') })),
-      moreButtons: Math.max(0, bodyButtons(top).length - BTN_MAX),
-    } : null;
-    if (modal) modal.human = AgentCore.humanOnly(modal.title, `${modal.body} ${modal.choices.map(c => c.label).join(' ')}`);
+      buttons: buttons.slice(0, BTN_MAX).map((b, k) => ({
+        k, label: AgentCore.plain(b.dataset.agentLabel || b.textContent || b.title || b.getAttribute('aria-label') || '') || L('(이름 없는 버튼)', '(unnamed button)'),
+        human: b.hasAttribute('data-agent-human') || undefined, disabled: !!b.disabled,
+      })),
+      moreButtons: Math.max(0, buttons.length - BTN_MAX),
+    };
+    // Never inspect field values. Apply the same decision to JSON, mirrors and shortcuts.
+    const controls = [...modal.choices, ...modal.buttons];
+    const labels = controls.map(c => c.label);
+    if (top.box.querySelector('input[type=password]')) labels.push('password');
+    if (top.box.querySelector('[autocomplete^="cc-"]')) labels.push('payment');
+    modal.human = AgentCore.humanOnly(modal.title, modal.body, labels);
+    for (const c of controls) {
+      c.human ??= !!modal.human && AgentCore.humanChoice(c.label);
+      if (c.human) c.disabled = true;
+    }
+    return modal;
+  }
+  function view() {
+    const top = UI.top(), snap = Dungeon.floor ? D().snapshot() : null;
+    if (snap) snap.learnedMoves = [...learnedMoves];
+    const modal = top ? readDialog(top, snap) : null;
     const town = on && !snap ? AgentTown.snapshot() : null;
     const imported = on ? AgentTown.imported() : null;
     const rescue = on ? AgentRescue.status(Game.save?.sos) : null;
@@ -97,8 +114,8 @@ const AgentView = (() => {
     { title: 'Title', town: 'Town', dungeon: 'Dungeon', starter: 'Choose a partner' });
 
   // ── 입력 ──
-  const humanReason = m => L(`사람 확인 필요: ${m.human}. 사람이 게임 창에서 직접 고른다`,
-    `Human confirmation required: ${m.human}. Choose in the game window.`);
+  const humanReason = m => L(`사람 확인 필요${m.human ? ': ' + m.human : ''}. 사람이 게임 창에서 직접 고른다`,
+    `Human confirmation required${m.human ? ': ' + m.human : ''}. Choose in the game window.`);
   function perform(act) {
     if (!act || typeof act.t !== 'string') return reject(L('잘못된 행동', 'Invalid action'));
     if ((act.t === 'choose' && !Number.isInteger(act.i)) || (act.t === 'click' && !Number.isInteger(act.k))) return reject(L('잘못된 선택 번호', 'Invalid choice number'));
@@ -120,9 +137,8 @@ const AgentView = (() => {
       if (!v.modal) return reject(L('열린 창이 없다', 'No open dialog'));
       const b = bodyButtons(UI.top())[act.k], c = v.modal.buttons[act.k];
       if (!b || !c) return reject(L('없는 버튼이다', 'No such button'));
-      if (c.human) return reject(L('사람이 게임 창에서 직접 누른다', 'Use this button in the game window yourself'));
+      if (c.human) return reject(humanReason(v.modal));
       if (b.disabled) return reject(L('누를 수 없는 버튼이다', 'Button unavailable'));
-      if (v.modal.human && AgentCore.humanChoice(c.label)) return reject(humanReason(v.modal));
       markInput(mark);
       b.click();
       return done(L('창 안의 버튼을 눌렀다', 'Pressed a dialog button'));
@@ -132,8 +148,8 @@ const AgentView = (() => {
       if (act.t === 'choose') {
         const c = v.modal.choices.find(choice => choice.i === act.i);
         if (!c) return reject(L('없는 선택지다', 'No such choice'));
+        if (c.human) return reject(humanReason(v.modal));
         if (c.disabled) return reject(`${L('고를 수 없는 선택지다', 'Choice unavailable')}${c.sub ? ` (${c.sub})` : ''}`);
-        if (c.human || (v.modal.human && AgentCore.humanChoice(c.label))) return reject(humanReason(v.modal));
       }
       if (act.t === 'cancel' && !v.modal.cancel) return reject(L('닫을 수 없는 창이다', 'Cannot close this dialog'));
       const ok = act.t === 'choose' ? UI.chooseTop(act.i) : UI.cancelTop();
@@ -149,7 +165,7 @@ const AgentView = (() => {
     const r = D().perform(act);
     if (!r.ok) return reject(r.why);
     if (act.t !== 'stop') markInput(mark);
-    return done(r.noTurn ? L('턴을 쓰지 않았다', 'No turn spent') : L('받아들였다', 'Accepted'));
+    return done(r.why || (r.noTurn ? L('턴을 쓰지 않았다', 'No turn spent') : L('받아들였다', 'Accepted')));
   }
   function turnLabel(s, action) {
     const { t, slot, mode, dir } = action;
@@ -190,12 +206,10 @@ const AgentView = (() => {
   // ── 그리기 ──
   const block = (id, title, inner) => `<section class="agent-block" id="agent-${id}"><h2>${esc(title)}</h2>${inner}</section>`;
   const pre = lines => `<pre>${esc(lines.join('\n'))}</pre>`;
-  function nearbyHtml(s, info) {
-    const lines = AgentCore.nearbyLines(s, info, (line, hint) => hint
-      ? `<span role="group" title="${esc(hint)}" aria-description="${esc(hint)}">${esc(line)}</span>`
-      : esc(line));
-    return `<pre>${lines.join('\n')}</pre>`;
-  }
+  const hintLine = (line, hint) => hint
+    ? `<span role="group" title="${esc(hint)}" aria-description="${esc(hint)}">${esc(line)}</span>`
+    : esc(line);
+  const nearbyHtml = (s, info) => `<pre>${AgentCore.nearbyLines(s, info, hintLine).join('\n')}</pre>`;
   function actButtons(acts, s) {
     const groups = [], pickers = new Map();
     for (const a of acts) {
@@ -214,20 +228,36 @@ const AgentView = (() => {
         ? L('한 턴 기다리는 동안 주변의 적이 행동할 수 있습니다.', 'Nearby enemies may act while you wait one turn.')
         : L('한 턴 기다립니다.', 'Wait one turn.');
       const tooltip = hint ? ` title="${esc(hint)}" aria-description="${esc(hint)}"` : '';
-      return `<button type="button" data-agent-act="${esc(JSON.stringify(a.act))}"${tooltip}${a.disabled ? ' disabled' : ''}>${esc(a.label)}</button>${a.disabled ? ` <span class="why">${L('못 함', 'Unavailable')}: ${esc(a.why)}</span>` : ''}`;
+      const name = a.act.t === 'throw' ? ` aria-label="${esc(a.label)}"` : '';
+      return `<button type="button" data-agent-act="${esc(JSON.stringify(a.act))}"${name}${tooltip}${a.disabled ? ' disabled' : ''}>${esc(a.label)}</button>${a.disabled ? ` <span class="why">${L('못 함', 'Unavailable')}: ${esc(a.why)}</span>` : ''}`;
     }
     function row(a) {
+      if (a.act.t === 'inspect') return `<li><form id="agent-inspect">
+        <label>X <input name="x" type="number" min="0" required value="${a.act.x}"></label>
+        <label>Y <input name="y" type="number" min="0" required value="${a.act.y}"></label>
+        <button type="submit">${esc(a.label)}</button></form></li>`;
       if (!a.picker) return `<li>${button(a)}</li>`;
       return `<li><details><summary>${esc(a.picker)}</summary>${pickers.get(a.picker).map(button).join(' ')}</details></li>`;
     }
     return groups.map(g => `<div class="agent-group"><h3>${esc(g.name)}</h3><ul>${g.list.map(row).join('')}</ul></div>`).join('');
   }
+  const expandedDialogs = new WeakSet();
+  const BODY_LIMIT = 5000;
+  function modalBody(body) {
+    if (!body) return '';
+    // Count complete characters even when the body includes emoji.
+    if (body.length > BODY_LIMIT && !expandedDialogs.has(UI.top())) {
+      const chars = Array.from(body);
+      if (chars.length > BODY_LIMIT) return `<pre>${esc(chars.slice(0, BODY_LIMIT).join(''))}</pre>
+        <button type="button" data-agent-expand>${L('전체 보기', 'Show full text')}</button>`;
+    }
+    return `<pre>${esc(body)}</pre>`;
+  }
   function modalBlock(m) {
     const button = (c, act) => {
-      const human = c.human || (m.human && AgentCore.humanChoice(c.label));
-      const hint = human ? ` <span class="human">${L('사람 확인 필요', 'Human confirmation required')}</span>`
+      const hint = c.human ? ` <span class="human">${L('사람 확인 필요', 'Human confirmation required')}</span>`
         : c.disabled ? ` <span class="why">${L('고를 수 없음', 'Unavailable')}</span>` : '';
-      return `<li><button type="button" data-agent-act="${esc(JSON.stringify(act))}"${c.disabled || human ? ' disabled' : ''}>${esc(c.label)}</button>${c.sub ? ` <span class="why">${esc(c.sub)}</span>` : ''}${hint}</li>`;
+      return `<li><button type="button" data-agent-act="${esc(JSON.stringify(act))}"${c.disabled ? ' disabled' : ''}>${esc(c.label)}</button>${c.sub ? ` <span class="why">${esc(c.sub)}</span>` : ''}${hint}</li>`;
     };
     const choices = m.choices.map(c => button(c, { t: 'choose', i: c.i })).join('');
     const buttons = m.buttons.map(c => button(c, { t: 'click', k: c.k })).join('');
@@ -236,7 +266,7 @@ const AgentView = (() => {
       ` (first ${BTN_MAX}, ${m.moreButtons} more in the game window)`) : '';
     return `<div class="agent-modal">${m.human ? `<p class="human">⚠ ${esc(humanReason(m))}</p>` : ''}
       <p><b>${L('열린 창', 'Dialog')}: ${esc(m.title || L('(제목 없음)', '(untitled)'))}</b></p>
-      ${m.body ? `<pre>${esc(m.body.slice(0, 1500))}</pre>` : ''}${AgentTown.quantityHtml(m.quantity)}
+      ${modalBody(m.body)}${AgentTown.quantityHtml(m.quantity)}
       <ul>${choices}${close}</ul>${buttons ? `<h3>${L('창 안의 버튼', 'Dialog buttons')}${more}</h3><ul>${buttons}</ul>` : ''}</div>`;
   }
   function eventList(list) {
@@ -417,8 +447,10 @@ const AgentView = (() => {
     if (!force && key === renderKey && renderedTop === UI.top()) return;
     renderedTop = UI.top();
     renderKey = key;
+    AgentTown.announce(v.town, v.modal?.quantity);
     const rescueLines = v.rescue ? [v.rescue.text] : [];
     const newDialog = v.modal && !panel.classList.contains('has-dialog');
+    const pickingTile = v.snap?.pickingTile && !panel.querySelector('#agent-inspect');
     panel.classList.toggle('has-dialog', !!v.modal);
     panel.classList.toggle('full', v.inDungeon && !v.modal);
     const sig = AgentCore.signal(v);
@@ -426,7 +458,8 @@ const AgentView = (() => {
     parts.push(shortcuts);
     if (v.inDungeon) {
       const s = v.snap, acts = AgentCore.actions(s);
-      parts.push(block('status', L('1. 상태', '1. Status'), pre([...AgentCore.statusLines(s), ...rescueLines])));
+      const status = [...AgentCore.statusLines(s, hintLine), ...rescueLines.map(esc)];
+      parts.push(block('status', L('1. 상태', '1. Status'), `<pre>${status.join('\n')}</pre>`));
       const [bounds, ...rows] = AgentCore.mapLines(s);
       const legend = rows.splice(s.map.rows.length);
       parts.push(block('map', L('2. 지도 (시야 안)', '2. Map (visible area)'), pre([bounds]) +
@@ -468,36 +501,35 @@ const AgentView = (() => {
     }
     panel.scrollTop = scroll;
     if (newDialog) panel.querySelector('#agent-actions')?.scrollIntoView({ block: 'nearest' });
+    if (pickingTile) panel.querySelector('#agent-inspect input')?.focus();
     const lg = panel.querySelector('#agent-log pre'); if (lg) lg.scrollTop = lg.scrollHeight;   // 로그는 맨 아래(최근)부터
   }
 
   // Keep native event delegation and item indices intact. Only the current
   // page is exposed to the accessibility tree, even after a town refresh.
   const townPages = new Map();
-  function pageTown(root, tab, focus) {
+  function pageTown(root, tab) {
     const selector = tab === 'ach' ? '.ach-list > .ach' : '.row:has(button[data-act="buy"],button[data-act="buyback"],button[data-act="sell"])';
     const rows = [...root.querySelectorAll(selector)];
     const size = 10, count = Math.ceil(rows.length / size);
     if (count <= 1) return;
     const nav = document.createElement('nav');
-    nav.innerHTML = `<button class="btn sm" type="button">${L('이전', 'Previous')}</button>
-      <span role="status"></span> <button class="btn sm" type="button">${L('다음', 'Next')}</button>`;
+    nav.innerHTML = `<button class="btn sm" type="button" data-page="prev">${L('이전', 'Previous')}</button>
+      <span></span> <button class="btn sm" type="button" data-page="next">${L('다음', 'Next')}</button>`;
     const [prev, next] = nav.querySelectorAll('button');
-    const show = n => {
+    const show = (n, button) => {
       townPages.set(tab, n);
       rows.forEach((row, i) => { row.style.display = Math.floor(i / size) === n ? '' : 'none'; });
       prev.disabled = n === 0;
       next.disabled = n === count - 1;
       nav.querySelector('span').textContent = `${n + 1} / ${count}`;
+      if (button?.disabled) (button === prev ? next : prev).focus({ preventScroll: true });
     };
-    prev.onclick = () => show(townPages.get(tab) - 1);
-    next.onclick = () => show(townPages.get(tab) + 1);
-    root.prepend(nav);
+    prev.onclick = () => show(townPages.get(tab) - 1, prev);
+    next.onclick = () => show(townPages.get(tab) + 1, next);
     show(Math.min(townPages.get(tab) || 0, count - 1));
-    if (focus?.act) {
-      const match = [...root.querySelectorAll('[data-act]')].find(b => b.dataset.act === focus.act && b.dataset.arg === focus.arg);
-      if (match?.getClientRects().length) match.focus({ preventScroll: true });
-    }
+    nav.querySelector('span').setAttribute('role', 'status');
+    root.prepend(nav);
   }
 
   function start() {
@@ -516,6 +548,7 @@ const AgentView = (() => {
         box.insertAdjacentHTML('beforeend', box.id === 'agent-full-log' ? allTurns() : allEvents());
     }, true);
     UI.onAgentChoice = markInput;
+    UI.agentChoiceAllowed = (top, i) => !readDialog(top).choices[i].human;
     // Inert prevents pointer and keyboard activation. Scripted click() can
     // still reach a covered Buy button or a lower dialog.
     window.addEventListener('click', e => {
@@ -523,7 +556,22 @@ const AgentView = (() => {
       e.preventDefault();
       e.stopImmediatePropagation();
     }, true);
+    panel.addEventListener('submit', e => {
+      if (e.target.id !== 'agent-inspect') return;
+      e.preventDefault();
+      const { x, y } = e.target.elements;
+      perform({ t: 'inspect', x: x.valueAsNumber, y: y.valueAsNumber });
+    });
     panel.addEventListener('click', e => {
+      if (e.target.hasAttribute('data-agent-expand') && renderedTop && renderedTop === UI.top()) {
+        expandedDialogs.add(renderedTop);
+        const body = e.target.previousElementSibling;
+        body.textContent = view().modal.body;
+        body.tabIndex = -1;
+        body.focus({ preventScroll: true });
+        e.target.remove();
+        return;
+      }
       const b = e.target.closest('[data-agent-act]'); if (!b || !panel.contains(b)) return;
       e.preventDefault(); e.stopPropagation();
       if (renderedTop !== UI.top()) { render(true); return; }
@@ -545,7 +593,7 @@ const AgentView = (() => {
         const st = logFloor.stairs;
         const known = st && !logFloor.stairsHidden && logFloor.explored[st.y * logFloor.w + st.x];
         const text = known ? `${L('새 지도, 계단', 'New map, stairs')} (${st.x},${st.y})` : L('새 지도, 계단 위치 모름', 'New map, stairs unknown');
-        fullLog.push({ text, turn: 0, floor: e.floor, n: logN++ });
+        fullLog.push({ text, turn: 0, floor: e.floor, newMap: true, n: logN++ });
       }
       if (detail?.learned) learnedMoves.push(detail.learned);
       fullLog.push({ text: AgentCore.plain(e.text), turn: e.turn, floor: e.floor, n: logN++, defeated: detail?.defeated });

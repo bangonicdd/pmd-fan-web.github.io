@@ -107,7 +107,59 @@ const AgentTown = (() => {
     };
   }
 
-  // Opt in only the native shop counter. Never copy arbitrary form fields.
+  // Restore the native control after a transaction rebuilds the tab. An
+  // exhausted item may have disappeared or its button may now be disabled.
+  function restoreFocus(root, previous) {
+    const { act, arg, page, dexitem } = previous.dataset;
+    const controls = [...root.querySelectorAll('button:enabled, select:enabled')].filter(b => b.getClientRects().length);
+    const match = controls.find(b =>
+      (act && b.dataset.act === act && b.dataset.arg === arg) ||
+      (page && b.dataset.page === page) || (dexitem && b.dataset.dexitem === dexitem) ||
+      (previous.id && b.id === previous.id) ||
+      (previous.matches('.store-filter, .mission-sort') && b.className === previous.className));
+    const fallback = controls.find(b => page ? b.dataset.page : act && b.dataset.act === act);
+    (match || fallback || document.querySelector('#town-tabs .on'))?.focus({ preventScroll: true });
+  }
+
+  // This live region survives both the panel and native tab redraws. Publish
+  // one difference per update, including when a stack grows in the same slot.
+  let live, previousTown, previousQuantity;
+  function announce(town, quantity) {
+    const before = previousTown, oldQuantity = previousQuantity;
+    previousTown = town;
+    previousQuantity = quantity;
+    if (!town) {
+      live?.remove();
+      live = null;
+      return;
+    }
+    if (!live) {
+      live = document.createElement('div');
+      live.id = 'agent-town-updates';
+      live.setAttribute('role', 'status');
+      live.setAttribute('aria-atomic', 'true');
+      live.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)';
+      document.body.appendChild(live);
+      return;
+    }
+    const changes = [];
+    if (before.money !== town.money) changes.push(`₽${town.money}`);
+    if (before.slots !== town.slots || before.capacity !== town.capacity)
+      changes.push(`${L('가방', 'Bag')} ${town.slots}/${town.capacity}`);
+    const counts = new Map(before.bag.map(item => [item.id, item.n]));
+    for (const item of town.bag) {
+      if (counts.get(item.id) !== item.n) changes.push(`${item.name} ×${item.n}`);
+      counts.delete(item.id);
+    }
+    for (const id of counts.keys()) changes.push(`${ITEMS[id].n} ×0`);
+    if (before.missions.length !== town.missions.length)
+      changes.push(`${L('진행 중인 임무', 'Active missions')} ${town.missions.length}`);
+    if (quantity && oldQuantity && (quantity.total !== oldQuantity.total || quantity.error !== oldQuantity.error))
+      changes.push(quantity.error || `${L('합계', 'Total')} ${quantity.total}`);
+    if (changes.length) live.textContent = changes.join(' · ');
+  }
+
+  // Opt in only the native shop and withdrawal counters. Never copy arbitrary form fields.
   function counter(top) {
     return top?.opts.perUnit && top.box.querySelector('input.cnt-n[type="number"]');
   }
@@ -130,7 +182,7 @@ const AgentTown = (() => {
     const label = `${L('수량', 'Quantity')} (${q.min}–${q.max} ${q.unit})`;
     const result = q.valid ? `${L('합계', 'Total')} ${q.total}` : q.error;
     return `<label>${esc(label)} <input id="agent-quantity" type="number" required min="${q.min}" max="${q.max}" value="${q.n ?? ''}" aria-invalid="${!q.valid}"></label>
-      <output for="agent-quantity">${esc(result)}</output>`;
+      <output for="agent-quantity" aria-live="off">${esc(result)}</output>`;
   }
   function update(input, value) {
     input.value = value;
@@ -162,5 +214,5 @@ const AgentTown = (() => {
     update(counter(UI.top()), String(act.n));
     return { ok: true, why: L(`수량 변경 · ${act.n}${q.unit}`, `Quantity set · ${act.n} ${q.unit}`) };
   }
-  return { rememberImport, checkImport, imported, snapshot, townHtml, starterPicker, attachQuantity, quantityHtml, afterRender, perform };
+  return { rememberImport, checkImport, imported, snapshot, townHtml, restoreFocus, announce, starterPicker, attachQuantity, quantityHtml, afterRender, perform };
 })();

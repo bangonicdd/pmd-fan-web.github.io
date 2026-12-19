@@ -1008,6 +1008,8 @@ body.agent-mode .code-box input { min-width: 0; }
 #agent-panel li { margin: 2px 0; }
 #agent-panel #agent-map li { margin: 0; }
 #agent-panel summary { cursor: pointer; }
+#agent-inspect input { width: 5em; }
+#agent-panel .agent-modal pre { overflow-wrap: anywhere; }
 #agent-panel button { font: inherit; padding: 2px 8px; background: #1f3c7a; color: #fff; border: 1px solid #6a8ad0; border-radius: 4px; cursor: pointer; text-align: left; }
 #agent-panel button:disabled { background: #222a3a; color: #889; border-color: #445; cursor: not-allowed; }
 #agent-panel .why { color: #aab; font-size: 12px; }

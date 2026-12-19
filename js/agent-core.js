@@ -29,6 +29,17 @@ const AgentCore = (() => {
   const turns = n => tr(`${n}턴`, `${n} ${n === 1 ? 'turn' : 'turns'}`);
   const statusText = c => c.status ? (c.statusName || STATUS[c.status] || c.status)
     + (c.statusT && c.statusT < 9999 ? ' ' + turns(c.statusT) : '') : '';
+  const statusHints = {
+    slp: tr('잠든 동안 이동이나 기술을 시도하면 움직이지도 PP를 쓰지도 않고 한 턴이 지날 수 있습니다.',
+      'While asleep, trying to walk or use a move can spend a turn without moving or using PP.'),
+    cnf: tr('혼란 상태에서는 미리 보기에 대상이 있어도 기술이 다른 방향으로 나갈 수 있습니다. 빗나가도 PP를 씁니다.',
+      'While confused, a move can go in a different direction even if the preview shows a target. A miss still costs PP.'),
+    par: tr('마비는 즉시 적용됩니다. 나와 적 모두 행동할 때마다 25% 확률로 행동하지 못합니다. 마비된 적도 그 턴에 바로 공격할 수 있습니다.',
+      'Paralysis starts immediately. You and enemies each have a 25% chance to lose an action. A newly paralyzed enemy can still attack this turn.'),
+    psn: tr('독은 보통 두 턴마다 HP를 줄입니다. HP가 줄면 자동 탐색이나 휴식이 멈출 수 있습니다. 복슝열매나 리샘열매로 치료하거나 남은 턴이 지나면 낫습니다.',
+      'Poison usually drains HP every two turns. HP loss can interrupt exploration or rest. Eat a Pecha Berry or Lum Berry to cure it, or wait for it to wear off.'),
+  };
+  const statusHint = condition => statusHints[condition] || '';
   const effectText = e => `${e.name} ${turns(e.turns)}`;
   const floorText = n => tr(`${n}층`, `${n}F`);
   const accountText = name => name ? `${name} ${tr('(로그인됨)', '(signed in)')}` : tr('로그인 안 함 (게스트)', 'Guest (signed out)');
@@ -39,10 +50,11 @@ const AgentCore = (() => {
   }
 
   // ── 상태 ──
-  function statusLines(s) {
+  function statusLines(s, format = line => line) {
     const me = s.me, none = tr('없음', 'None');
     const fx = [statusText(me), ...me.effects.map(effectText), me.bound ? `${tr('갇힘', 'Bound')} ${turns(me.bound)}` : ''].filter(Boolean);
     const stages = (me.stages || []).map(t => `${t.name} ${t.v > 0 ? '+' : ''}${t.v}`);
+    const condition = `${tr('상태', 'Status')}: ${fx.join(', ') || none}${stages.length ? tr(' · 능력 변화 ', ' · Stat changes ') + stages.join(', ') : ''}`;
     return [
       `${tr('던전', 'Dungeon')}: ${s.dungeon.name} ${floorText(s.floor)}${s.dungeon.endless ? '' : ' / ' + floorText(s.dungeon.floors)}${s.hard ? tr(' (어려움)', ' (Hard)') : ''}`,
       tr(`턴: ${s.turn} (이 탐험 전체 ${s.turns})`, `Turn: ${s.turn} (${s.turns} this run)`),
@@ -50,13 +62,13 @@ const AgentCore = (() => {
       `${tr('나', 'You')}: ${me.name} Lv${me.lv}, ${tr('좌표', 'position')} (${me.x},${me.y}), ${tr('바라보는 쪽', 'facing')} ${dirName(me.dir)} ${DIR_ARROWS[me.dir]}`,
       `${hpText(me)} (${pct(me.hp, me.maxhp)}%), ${tr('배고픔', 'Belly')} ${me.belly}/${me.bellyMax}${me.exp ? ' · ' + expText(me.exp) : ''}`,
       ...(s.learnedMoves?.length ? [`${tr('새로 배운 기술', 'Newly learned')}: ${s.learnedMoves.join(', ')}`] : []),
-      `${tr('상태', 'Status')}: ${fx.join(', ') || none}${stages.length ? tr(' · 능력 변화 ', ' · Stat changes ') + stages.join(', ') : ''}`,
+      condition,
       `${tr('지닌 물건', 'Held item')}: ${me.held || none} · ${tr('가방', 'Bag')} ${s.bag.length}/${s.bagMax}`,
       `${tr('돈', 'Money')}: ₽${s.money}${s.runMoney ? ` (${tr('이번 탐험', 'this run')} +${s.runMoney})` : ''}`,
       `${tr('날씨·필드', 'Weather and terrain')}: ${[s.weather || tr('맑음', 'Clear'), s.terrain].filter(Boolean).join(', ')}`,
       ...(s.party.length ? [`${tr('동료', 'Party')}: ${s.party.map(a => `${a.name} Lv${a.lv} ${a.fainted ? tr('쓰러짐', 'Fainted') : hpText(a)}`).join(' · ')}`] : []),
       `${tr('계정', 'Account')}: ${accountText(s.account)}`,
-    ];
+    ].map(line => format(line, line === condition ? statusHint(me.status) : ''));
   }
 
   // ── 지도 ── 칸 코드 u 모름 / w 벽 / f 보이는 바닥 / e 와 본 바닥 / l 웅덩이
@@ -81,7 +93,7 @@ const AgentCore = (() => {
     ];
   }
   function stairsLine(s) {
-    if (!s.stairs) return tr('계단: 위치 모름 (이 층 지도는 새로 생김)', 'Stairs: unknown (new map)');
+    if (!s.stairs) return tr('새 지도, 계단 위치 모름', 'New map, stairs unknown');
     if (s.stairs.hidden) return tr('계단: 보스를 쓰러뜨려야 나타남', 'Stairs: defeat the boss to reveal them');
     return `${tr('계단', 'Stairs')}: (${s.stairs.x},${s.stairs.y}), ${s.stairs.here ? tr('지금 계단 위', 'standing here') : distance(s.stairs)}`;
   }
@@ -106,7 +118,10 @@ const AgentCore = (() => {
   }
   function nearbyLines(s, info = {}, format = line => line) {
     const out = [], boss = s.boss;
-    const add = (line, m) => out.push(format(line, m && info[m.id]?.water ? tr('이 적은 지금 물 위를 건너고 있습니다.', 'This enemy is crossing water.') : ''));
+    const add = (line, m) => out.push(format(line, [
+      m && info[m.id]?.water ? tr('이 적은 지금 물 위를 건너고 있습니다.', 'This enemy is crossing water.') : '',
+      statusHint(m?.status),
+    ].filter(Boolean).join(' ')));
     if (boss) {
       const line = boss.seen ? monLine(boss, info[boss.id]) : `${boss.name} ${hpText(boss)} ${tr('(지금 보이지 않음)', '(out of sight)')}${boss.x == null ? '' : ` (${boss.x},${boss.y}) ${distance(boss)}`}`;
       add(`★ ${tr('보스', 'Boss')}: ${line} · E${boss.id}`, boss.seen && boss);
@@ -240,6 +255,10 @@ const AgentCore = (() => {
       }
     }
     if (s.foot) add(items, `${tr('줍기', 'Pick up')}: ${s.foot.name}`, { t: 'pick' }, s.bag.length >= s.bagMax ? tr('가방이 가득 참', 'Bag full') : '');
+    const info = tr('정보', 'Information');
+    add(info, tr('조사', 'Look'), { t: 'look' });
+    add(info, tr('임무', 'Missions'), { t: 'missions' });
+    if (s.pickingTile) add(info, tr('칸 조사', 'Inspect tile'), { t: 'inspect', x: me.x, y: me.y });
     const st = s.stairs;
     const stairs = tr('계단', 'Stairs');
     const stairLabel = st?.here ? tr('계단 사용 (확인 창이 열림)', 'Use stairs (opens confirmation)')
@@ -247,7 +266,8 @@ const AgentCore = (() => {
     add(stairs, stairLabel, { t: 'stairs' },
       !st ? tr('아직 계단을 못 찾음', 'Stairs not found') : st.hidden ? tr('보스를 쓰러뜨려야 나타남', 'Defeat the boss to reveal the stairs') : st.here ? '' : autoBlock(s, 'travel'));
     add(tr('기타', 'Other'), tr('대기 (한 턴)', 'Wait one turn'), { t: 'wait', why: tr('직접 고름', 'manual') });
-    add(tr('기타', 'Other'), switching ? tr('자동 탐색 → 자동 전투 한 턴', 'Auto-explore → fight one turn') : tr('자동 탐색', 'Auto-explore'), { t: 'explore' }, autoBlock(s, 'explore'));
+    const explore = s.stairs?.noted && s.stairs.dist <= 1 ? tr('계속 탐색', 'Keep exploring') : tr('자동 탐색', 'Auto-explore');
+    add(tr('기타', 'Other'), switching ? tr('자동 탐색 → 자동 전투 한 턴', 'Auto-explore → fight one turn') : explore, { t: 'explore' }, autoBlock(s, 'explore'));
     add(tr('기타', 'Other'), tr('자동 전투 한 턴', 'Auto-fight one turn'), { t: 'fight' }, autoBlock(s, 'fight'));
     add(tr('기타', 'Other'), tr('휴식 (HP가 돌아올 때까지 대기)', 'Rest until HP recovers'), { t: 'rest' }, autoBlock(s, 'rest'));
     if (auto) {
@@ -268,7 +288,7 @@ const AgentCore = (() => {
   const combat = ['fight', 'explore'];
   const ruleInfo = {
     hp: { label: tr('HP 비율 이하 (%)', 'HP at or below (%)'), min: 0, max: 100, value: 40 },
-    status: { label: tr('상태이상 (혼란 등)', 'Status condition (including confusion)') },
+    status: { label: tr('상태이상 (마비와 독 제외)', 'Status condition (except Paralysis and Poison)') },
     forced: { label: tr('모으기 또는 난동 중', 'Charging or rampaging') },
     sleeper: { label: tr('잠든 적과의 거리 이하 (대각선 포함, 탐색 다음 칸도 확인)', 'Sleeper within tiles (including diagonals and the next exploration step)'), min: 1, max: 99, value: 2 },
     exploreFight: { label: tr('자동 탐색이 전투로 전환될 때', 'Explore would start a fight'), actions: ['explore'] },
@@ -327,9 +347,9 @@ const AgentCore = (() => {
     const hp = rules.hp;
     if ((kind ? hp.actions[kind] : Object.values(hp.actions).some(Boolean)) && cur.hp * 100 <= cur.maxhp * hp.value)
       add('hp', `HP ${cur.hp}/${cur.maxhp} (${tr(hp.value + '% 이하', '≤ ' + hp.value + '%')})`);
-    if (cur.status) {
+    if (cur.status && cur.status !== 'par' && cur.status !== 'psn') {
       const label = base && cur.status !== base.status ? tr('새 상태이상', 'New condition') : tr('상태이상', 'Condition');
-      add('status', `${label}: ${STATUS[cur.status] || cur.status}${cur.status === 'psn' && !cur.foes.length ? tr(' (보이는 적 없음)', ' (no visible enemies)') : ''}`, cur.status);
+      add('status', `${label}: ${STATUS[cur.status] || cur.status}`, cur.status);
     }
     if (cur.forced) add('forced', cur.forcedName || ruleInfo.forced.label, cur.forcedName);
     if (switching) add('exploreFight', ruleInfo.exploreFight.label);
@@ -420,7 +440,7 @@ const AgentCore = (() => {
     const out = [];
     let floor = null, marked = false;
     for (const e of entries) {
-      if (e.floor !== floor) { out.push(`──── ${floorText(e.floor)} ────`); floor = e.floor; }
+      if (e.newMap || e.floor !== floor) { out.push(`──── ${floorText(e.floor)} ────`); floor = e.floor; }
       if (!marked && mark != null && e.n >= mark) { out.push(tr('▼ 마지막 입력 이후', '▼ Since last input')); marked = true; }
       out.push(`[${tr('턴', 'Turn')} ${e.turn}] ${e.text}`);
     }
@@ -431,19 +451,21 @@ const AgentCore = (() => {
 
   // ── 사람 몫 ── 비밀번호·결제·다른 플레이어에게 가는 메시지(감사 편지·구조 게시판). 이유 글, 아니면 null
   const HUMAN_RULES = [
-    [/비밀번호|password|로그인|계정 만들기|계정|sign in|account/i, tr('계정·비밀번호는 사람이 직접', 'Account or password')],
-    [/결제|구매하기|payment|purchase/i, tr('결제는 사람이 직접', 'Payment')],
+    [/비밀번호|password|로그인|로그아웃|가입하기|계정|\b(?:sign[ -]?(?:in|up|out)|log[ -]?(?:in|out)|accounts?)\b/i, tr('계정·비밀번호는 사람이 직접', 'Account or password')],
+    [/결제|구매하기|payment|purchase|checkout|^pay(?: now| later)?$/i, tr('결제는 사람이 직접', 'Payment')],
     [/감사 편지|감사 선물|감사 코드|thank-you/i, tr('다른 플레이어에게 가는 메시지 (감사 편지)', 'Message to another player (thank-you letter)')],
     [/구조 게시판|게시판에 올리|rescue board/i, tr('다른 플레이어에게 보이는 글 (구조 게시판)', 'Public post on the rescue board')],
     [/닉네임|nickname/i, tr('다른 플레이어에게 보이는 이름', 'Name visible to other players')],
   ];
-  function humanOnly(title, body) {
-    const t = `${plain(title)} ${plain(body)}`;
-    for (const [re, why] of HUMAN_RULES) if (re.test(t)) return why;
+  function humanOnly(title, body, labels = []) {
+    // A recipient's name in the body must not override the dialog's purpose.
+    for (const text of [plain(title), plain(body), ...labels.map(plain)])
+      for (const [re, why] of HUMAN_RULES) if (re.test(text)) return why;
     return null;
   }
   // 사람 몫 창에서 '보내기·올리기' 쪽 선택지 (나중에·그만두기·돌아가기는 아님)
-  const humanChoice = label => !/나중|그만|돌아|취소|닫|later|cancel|back/i.test(plain(label));
+  // Match whole dismissals only. "Pay later" and "Cancel account" are actions.
+  const humanChoice = label => !/^(?:나중에(?: \(사람이 임무 탭에서 보내기\))?|그만둔다|그만두기|돌아가기|취소|닫기|건너뛰기|아니요|later(?: \(a person sends it from the Missions tab\))?|cancel|back|close|skip|no)$/i.test(plain(label).replace(/^⏭\s*/, ''));
 
   // 입력 대기 신호
   function signal(st) {

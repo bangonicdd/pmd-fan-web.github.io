@@ -2,6 +2,7 @@
 'use strict';
 
 const SAVE_KEY = 'pmdweb_save_v1';
+const runAllowsRescue = r => r.mode === 'normal' && !r.hard && !dungeonById(r.dungeon).endless;
 // 창고 사용량: 겹치는 아이템은 종류당 1칸, 나머지는 개수만큼
 // 창고 칸: 겹치는 물건은 한 칸, 아니면 개수만큼. 기술머신은 따로 보관해서 칸을 차지하지 않는다 (v0.67)
 const storageUsedOf = st => Object.entries(st).reduce((s, [id, n]) => s + (n > 0 && !ITEMS[id]?.tm ? (ITEMS[id]?.stack ? 1 : n) : 0), 0);
@@ -1234,10 +1235,11 @@ const Game = (() => {
     document.querySelectorAll('#town-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
     const el = document.getElementById('tab-content');
     const pageList = window.AGENT_MODE && (tab === 'shop' || tab === 'ach');
-    const focus = pageList && sameTab && el.contains(document.activeElement) ? document.activeElement.dataset : null;
+    const focus = window.AGENT_MODE && sameTab && el.contains(document.activeElement) ? document.activeElement : null;
     el.innerHTML = tab === null ? '' : hostBar(tab) + ({ dungeon: tabDungeon, mission: tabMission, shop: tabShop, exchange: tabExchange, storage: tabStorage, bag: tabBag, char: tabChar, mons: tabMons, dex: Dex.render, ach: Progress.renderAch, info: tabInfo })[tab]();
-    if (pageList) AgentView.pageTown(el, tab, focus);
+    if (pageList) AgentView.pageTown(el, tab);
     if (tab === 'dex') Dex.wire(el);
+    if (focus) AgentTown.restoreFocus(el, focus);
     if (sameTab) { el.querySelectorAll('.store-list').forEach((e, i) => { if (keepLists[i]) e.scrollTop = keepLists[i]; }); if (Math.abs(window.scrollY - keepY) > 1) window.scrollTo(0, keepY); }
     if (!sameTab) el.style.paddingBottom = '';
     if (scrollAnchor) {   // 맨 아래 근처라 더 내려갈 자리가 없으면 아래쪽에 잠깐 여백을 둔다 (탭을 바꾸면 없어진다)
@@ -1752,6 +1754,13 @@ const Game = (() => {
     presets()[i].items = Object.entries(items).map(([id, n]) => ({ id, n }));
     UI.toast(L(`${presets()[i].name}에 지금 가방을 저장했어요.`, `Saved the current bag to ${presets()[i].name}.`));
   }
+  function withdraw(id, take) {
+    let got = 0;
+    if (ITEMS[id].stack) { if (bagAdd(id, take)) got = take; }
+    else while (got < take && bagAdd(id)) got++;
+    save.storage[id] -= got; if (save.storage[id] <= 0) delete save.storage[id];
+    return got;
+  }
   // 가방에 이미 있는 만큼은 빼고, 모자란 만큼만 창고에서 꺼낸다
   function presetLoad(i) {
     const p = presets()[i]; let short = false, full = false;
@@ -1761,11 +1770,7 @@ const Game = (() => {
       const take = Math.min(Math.max(0, need), save.storage[id] || 0);
       if (take < need) short = true;
       if (take <= 0) continue;
-      let got = 0;
-      if (ITEMS[id].stack) { if (bagAdd(id, take)) got = take; }
-      else while (got < take && bagAdd(id, 1)) got++;
-      if (got < take) full = true;
-      save.storage[id] -= got; if (save.storage[id] <= 0) delete save.storage[id];
+      if (withdraw(id, take) < take) full = true;
     }
     UI.toast(full ? L('가방이 가득 차서 일부만 꺼냈어요.', 'The bag filled up, so only some were withdrawn.') : short ? L('창고에 모자란 아이템이 있어서 있는 만큼만 꺼냈어요.', 'Some items were short in storage, so only what was there was withdrawn.') : L(`${p.name}대로 꺼냈어요.`, `Loaded ${p.name}.`));
   }
@@ -2197,13 +2202,13 @@ const Game = (() => {
   // 이상한사탕: 마을에서도 리더나 동료의 레벨을 1 올린다 (새로 배우는 기술은 빈 칸에, 나머지는 기술 설정에서)
   let m0 = null;   // 이상한사탕 개수 칸
   // 개수 고르기 창: 1~most, 결과 문구 (sum(c)). 그만두면 0
-  function askCount(title, html, most, sum, perUnit) {
+  function askCount(title, html, most, sum, perUnit, quantityLabel) {
     let inp = null;
     return new Promise(res => UI.open({ title: esc(title), html: html + `<div class="row"><input type="number" class="cnt-n" min="1" max="${most}" value="1" style="width:6em"> ${most >= 10 ? '<button class="btn sm ghost" data-cn="10">10</button> ' : ''}<button class="btn sm ghost" data-cn="${most}">${L('최대', 'Max')} ${most}</button> <span class="grow dim cnt-sum">${sum(1)}</span></div>`,
       perUnit,
       onOpen: (box, m) => {
         inp = box.querySelector('.cnt-n');
-        if (window.AGENT_MODE && perUnit) inp.setAttribute('aria-label', L('구입 수량', 'Purchase quantity'));
+        if (window.AGENT_MODE && perUnit) inp.setAttribute('aria-label', quantityLabel || L('구입 수량', 'Purchase quantity'));
         const out = box.querySelector('.cnt-sum');
         const upd = () => {
           if (window.AGENT_MODE && perUnit) {
@@ -2470,9 +2475,16 @@ const Game = (() => {
         break;
       }
       case 'withdraw': {
-        const n = ITEMS[arg].stack ? save.storage[arg] : 1;
-        if (!bagAdd(arg, n)) { UI.toast(L('가방이 가득 찼습니다.', 'The bag is full.')); return; }
-        save.storage[arg] -= n; if (save.storage[arg] <= 0) delete save.storage[arg];
+        const item = ITEMS[arg], stock = save.storage[arg];
+        if (!item || !(stock > 0)) return;
+        let n = item.stack ? stock : 1;
+        const most = Math.min(stock, bagMax() - bagSlots());
+        if (window.AGENT_MODE && !item.stack && most > 1) {
+          n = await askCount(item.n, L(`<p>${esc(jo(item.n, '을'))} 몇 개 꺼낼까요?</p>`, `<p>How many ${esc(item.n)} to withdraw?</p>`),
+            most, c => L(`가방 ${bagSlots() + c}/${bagMax()}칸`, `Bag ${bagSlots() + c}/${bagMax()}`), 1, L('꺼낼 수량', 'Withdrawal quantity'));
+          if (!n || !(save.storage[arg] >= n) || bagMax() - bagSlots() < n) return;
+        }
+        if (!withdraw(arg, n)) { UI.toast(L('가방이 가득 찼습니다.', 'The bag is full.')); return; }
         break;
       }
       case 'preset-save': presetSave(+arg); break;
@@ -3510,15 +3522,22 @@ const Game = (() => {
   }
 
   // 쓰러졌을 때 (일반·하드 던전): 가방 아이템 절반 (점착 1/4), 지닌 물건 50% (점착 25%), 주운 돈을 잃는다. 결과 문구를 돌려준다
+  const faintRate = p => abilityOf(p).stickyHold ? 0.25 : 0.5;
+  function faintWarning(p) {
+    const sticky = faintRate(p) === 0.25;
+    return '<p class="warn">' + L(
+      `지금 포기하면 가방 아이템의 ${sticky ? '1/4' : '절반'}을 무작위로 잃고 이번 탐험에서 주운 돈을 모두 잃습니다. 지닌 물건을 잃을 확률은 ${sticky ? '25% (점착 특성, 기본 50%)' : '50%'}입니다.`,
+      `Giving up now costs ${sticky ? 'a quarter' : 'half'} of your bag items at random and all money found this run. The chance of losing your held item is ${sticky ? '25% with Sticky Hold (normally 50%)' : '50%'}.`) + '</p>';
+  }
   function faintLoss(p, r) {
     const lines = [], bag = r.bag.slice();
-    const half = abilityOf(p).stickyHold ? bag.length / 4 : bag.length / 2;
-    const loseN = Math.floor(half) + (Math.random() < half % 1 ? 1 : 0);
+    const expected = bag.length * faintRate(p);
+    const loseN = Math.floor(expected) + (Math.random() < expected % 1 ? 1 : 0);
     if (abilityOf(p).stickyHold) lines.push(L(`[${abilityName(p.ability)}] 아이템을 꽉 붙잡고 있었다!`, `[${abilityName(p.ability)}] It held on tight to its items!`));
     const lost = [];
     for (let i = 0; i < loseN; i++) lost.push(bag.splice(rand(bag.length), 1)[0]);
     save.bag = bag;
-    if (p.held && Math.random() < (abilityOf(p).stickyHold ? 0.25 : 0.5)) { lost.push({ id: p.held, n: 1 }); if (save.roster[p.rsp || p.sp]) save.roster[p.rsp || p.sp].held = null; }
+    if (p.held && Math.random() < faintRate(p)) { lost.push({ id: p.held, n: 1 }); if (save.roster[p.rsp || p.sp]) save.roster[p.rsp || p.sp].held = null; }
     save.money = Math.max(0, save.money - r.money);
     if (lost.length) lines.push(L(`가방의 아이템 ${lost.length}개를 잃어버렸다: `, `Lost ${lost.length} bag items: `) + `${lost.map(b => ITEMS[b.id].icon + esc(ITEMS[b.id].n) + (b.n > 1 ? '×' + b.n : '')).join(', ')}`);
     else lines.push(L('가방의 아이템은 무사했다.', 'The bag items were safe.'));
@@ -3619,7 +3638,7 @@ const Game = (() => {
     Dungeon.leave();
     UI.closeAll();
     // 일반 던전에서 쓰러졌을 때: 친구에게 구조를 요청할 수 있다 (요청은 한 번에 하나)
-    if (outcome === 'faint' && r.mode === 'normal' && !r.hard && !dungeonById(r.dungeon).endless) {   // 끝없는 던전은 구조 요청 없음
+    if (outcome === 'faint' && runAllowsRescue(r)) {   // 끝없는 던전은 구조 요청 없음
       show('town-screen'); renderTown(); Sound.town();   // 구조 요청 창도 마을에서 띄운다 (던전 음악이 남지 않게)
       if (save.sos) {
         UI.alert(L('구조 요청 불가', "Can't request rescue"), L('<p>이미 기다리고 있는 구조 요청이 있어서 새로 요청할 수 없습니다.</p>', "<p>You already have a pending rescue request, so you can't make a new one.</p>")).then(() => finishRun(r, 'faint'));
@@ -3630,10 +3649,10 @@ const Game = (() => {
         html: `<div class="center">${portraitImg(r.p.sp, 'portrait big', 'Pain', r.p.shiny)}</div>
           <p>${L(`<b>구조를 요청</b>할 수 있습니다. ${Online.loggedIn() ? '<b>구조 게시판</b>에 올리면 다른 탐험대가 구하러 오고, <b>친구에게만</b> 부탁하면 SOS 코드가 나옵니다' : '요청하면 SOS 코드가 나오고'}. 구조될 때까지 아이템과 돈을 잃지 않고 기다립니다.
           기다리는 동안에도 다른 던전은 탐험할 수 있어요.`, `You can <b>request a rescue</b>. ${Online.loggedIn() ? 'Post to the <b>rescue board</b> and other teams come to help, or ask <b>friends only</b> to get an SOS code' : 'Requesting gives you an SOS code'}. You wait without losing items or money until rescued.
-          You can explore other dungeons while waiting.`)}</p>`,
+          You can explore other dungeons while waiting.`)}</p>${window.AGENT_MODE ? faintWarning(r.p) : ''}`,
         // 게시판 / 친구에게만 (v1.08): 친구끼리 코드로 구하려는 사람은 게시판에 올리지 않는다
-        choices: [...(Online.loggedIn() ? [{ label: L('📋 구조 게시판에 올리기', '📋 Post to the rescue board'), human: true, fn: () => createSOS(r, true) }, { label: L('👥 친구에게만 부탁하기 (SOS 코드)', '👥 Ask friends only (SOS code)'), fn: () => createSOS(r, false) }]
-          : [{ label: L('🆘 구조를 요청한다 (SOS 코드 만들기)', '🆘 Request a rescue (make an SOS code)'), fn: () => createSOS(r, false) }]), { label: L('포기하고 돌아간다', 'Give up and return'), fn: () => finishRun(r, 'faint') }],
+        choices: [...(Online.loggedIn() ? [{ label: L('📋 구조 게시판에 올리기', '📋 Post to the rescue board'), human: true, fn: () => createSOS(r, true) }, { label: L('👥 친구에게만 부탁하기 (SOS 코드)', '👥 Ask friends only (SOS code)'), human: false, fn: () => createSOS(r, false) }]
+          : [{ label: L('🆘 구조를 요청한다 (SOS 코드 만들기)', '🆘 Request a rescue (make an SOS code)'), human: false, fn: () => createSOS(r, false) }]), { label: L('포기하고 돌아간다', 'Give up and return'), human: false, fn: () => finishRun(r, 'faint') }],
         cancel: false,
       });
       return;
@@ -3845,7 +3864,7 @@ const Game = (() => {
   }
   function offerThanks(s) {
     const from = s.revived.from;
-    const later = window.AGENT_MODE ? [{ label: L('나중에 (사람이 임무 탭에서 보내기)', 'Later (a person sends it from the Missions tab)'), fn: () => renderTown() }] : [];
+    const later = window.AGENT_MODE ? [{ label: L('나중에 (사람이 임무 탭에서 보내기)', 'Later (a person sends it from the Missions tab)'), human: false, fn: () => renderTown() }] : [];
     // 감사 선물 (선택). 선물을 받지 않는 탐험대면 감사 편지만
     if (s.revived.noGift) {
       UI.open({ title: L('💌 감사 편지', '💌 Thank-you letter'), html: L(`<p><b>${esc(from || '구조해 준 탐험대')}</b> 님은 감사 선물을 받지 않아요. 감사 편지만 보낼게요.</p>`, `<p><b>${esc(from || 'The team that rescued you')}</b> doesn't accept gifts. Only a thank-you letter will be sent.</p>`),
@@ -3900,7 +3919,7 @@ const Game = (() => {
       s.thx = 'online'; persist(); renderTown();
       flushThanks().catch(e => console.warn('감사 편지는 다음에 다시 보냅니다', e));
       UI.open({ title: L('💌 감사 편지', '💌 Thank-you letter'), html: `<p>${L(`${s.revived && s.revived.from ? `<b>${esc(s.revived.from)}</b> 님에게` : '구조해 준 탐험대에게'} 감사 편지를 보냈어요.`, `Sent a thank-you letter to ${s.revived && s.revived.from ? `<b>${esc(s.revived.from)}</b>` : 'the team that rescued you'}.`)}${itemId ? ` ${L('선물', 'Gift')}: ${ITEMS[itemId].icon} ${esc(ITEMS[itemId].n)}` : ''}</p>`,
-      choices: active ? [{ label: L('쓰러진 층부터 이어서 탐험한다', 'Continue from the floor where you fainted'), fn: resumeSOS }] : [{ label: L('닫기', 'Close') }], cancel: () => renderTown() });
+      choices: active ? [{ label: L('쓰러진 층부터 이어서 탐험한다', 'Continue from the floor where you fainted'), human: false, fn: resumeSOS }] : [{ label: L('닫기', 'Close') }], cancel: () => renderTown() });
       return;
     }
     const code = Codes.encode('thx', { id: s.id, item: Codes.itemToNum(itemId) });
@@ -4265,7 +4284,7 @@ const Game = (() => {
         ${other.length ? `<h3>${L('다른 던전의 임무', 'Missions in other dungeons')}</h3>${other.map(m => row(m)).join('')}` : ''}
         ${r.done.length ? `<p class="dim">${L('완료한 임무의 보상은 계단으로 나가거나 탈출하면 받습니다. 쓰러지면 받을 수 없어요.', "Rewards for completed missions come when you leave by the stairs or escape. You don't get them if you faint.")}</p>` : ''}`;
     }
-    UI.open({ title: '📜 임무 확인', wide: true, html, choices: [{ label: L('닫기', 'Close'), fn: () => {} }] });
+    UI.open({ title: L('📜 임무 확인', '📜 Missions'), wide: true, html, choices: [{ label: L('닫기', 'Close'), fn: () => {} }] });
   }
 
   // 던전 메뉴: 탭 (메뉴 / 던전 정보 / 설정 / 조작·가이드)
@@ -4315,7 +4334,9 @@ const Game = (() => {
         ...(ENV === 'dev' ? [{ label: '🛠 최종 보스 층으로 (개발용)', fn: () => setTimeout(() => Dungeon.devJump('boss'), 0) },
           { label: '🛠 중간 보스 층으로 (개발용)', fn: () => setTimeout(() => Dungeon.devJump('mid'), 0) }] : []),
         { label: L('포기하고 돌아간다', 'Give up and return'), fn: async () => {
-          const ok = await UI.confirm(L('포기', 'Give up'), L('<p>탐험을 포기합니다. 쓰러진 것과 같이 처리됩니다.</p>', '<p>Give up the exploration. It counts as fainting.</p>'), L('포기한다', 'Give up'), L('계속한다', 'Continue'));
+          const r = Dungeon.run;
+          const penalty = window.AGENT_MODE && (r.hard ? !r.kit?.length : dungeonById(r.dungeon).mode === 'normal') ? faintWarning(r.p) : '';
+          const ok = await UI.confirm(L('포기', 'Give up'), L('<p>탐험을 포기합니다. 쓰러진 것과 같이 처리됩니다.</p>', '<p>Give up the exploration. It counts as fainting.</p>') + penalty, L('포기한다', 'Give up'), L('계속한다', 'Continue'));
           if (ok) endRun('quit');
         } },
       ],
