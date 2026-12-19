@@ -12,9 +12,6 @@ const AgentCore = (() => {
   const DIR_ARROWS = ['↓', '↘', '→', '↗', '↑', '↖', '←', '↙'];
   const STATUS = tr({ psn: '독', brn: '화상', par: '마비', slp: '잠듦', frz: '얼음', cnf: '혼란' },
     { psn: 'Poisoned', brn: 'Burned', par: 'Paralyzed', slp: 'Asleep', frz: 'Frozen', cnf: 'Confused' });
-  const SAFE_HP = 0.4;          // 자동 행동은 HP가 이 비율 이하면 멈춘다
-  const SLEEP_NEAR = 2;         // 잠든 적이 이 거리 안으로 들어오면 멈춘다 (건드리지 않게)
-  const HUNGRY = 10;            // 배고픔이 이 값 이하로 새로 내려가면 멈춘다
   const RANGE_NAMES = tr({ f: '앞 1칸', p: '직선', r: '주변 3칸', s: '자신' }, { f: 'Front 1', p: 'Line', r: 'Radius 3', s: 'Self' });
 
   const dirName = d => (d == null ? '' : DIR_NAMES[d]);
@@ -146,11 +143,23 @@ const AgentCore = (() => {
   // ── 할 수 있는 행동 ── { group, label, act, disabled, why }
   function actions(s, { groupItems: grouped = true } = {}) {
     const out = [], me = s.me, add = (group, label, act, why, picker) => out.push({ group, label, act, disabled: !!why, why: why || '', picker });
+    const auto = s.automation, group = tr('자동 행동 규칙', 'Automation rules');
+    if (auto?.popup && !auto.deferred) {
+      add(group, tr('직접 조작으로 돌아가기', 'Return to manual control'), { t: 'acknowledge', token: auto.popup.token });
+      return out;
+    }
+    if (auto?.draft) {
+      add(group, tr('적용', 'Apply'), { t: 'applyRules' });
+      add(group, tr('취소', 'Cancel'), { t: 'cancelRules' });
+      add(group, tr('기본값 복원', 'Restore defaults'), { t: 'resetRules' });
+      return out;
+    }
+    if (auto?.canEdit) add(group, group, { t: 'rules' });
     if (!s.idle) {
       if (s.auto && !s.dead) add(tr('기타', 'Other'), tr('자동 행동 멈추기', 'Stop automatic play'), { t: 'stop' });
       return out;
     }
-    const awake = s.mons.filter(m => m.hostile && !m.sleeping);
+    const switching = auto?.decisions.explore.switching ?? s.mons.some(m => m.hostile && !m.sleeping);
     for (const d of s.dirs) {
       const nm = dirName(d.dir), at = `(${d.x},${d.y})`, c = d.creature;
       const tail = [d.trap ? `${tr('⚠ 함정', '⚠ Trap')} ${d.trap}` : '', d.stairs ? tr('계단', 'Stairs') : ''].filter(Boolean).join(', ');
@@ -213,47 +222,136 @@ const AgentCore = (() => {
     add(stairs, stairLabel, { t: 'stairs' },
       !st ? tr('아직 계단을 못 찾음', 'Stairs not found') : st.hidden ? tr('보스를 쓰러뜨려야 나타남', 'Defeat the boss to reveal the stairs') : st.here ? '' : autoBlock(s, 'travel'));
     add(tr('기타', 'Other'), tr('대기 (한 턴)', 'Wait one turn'), { t: 'wait', why: tr('직접 고름', 'manual') });
-    add(tr('기타', 'Other'), awake.length ? tr('자동 탐색 → 깨어 있는 적이 있어 자동 전투 한 턴', 'Auto-explore → fight one turn against awake enemies') : tr('자동 탐색 (안전 멈춤 켬)', 'Auto-explore (safety stops on)'), { t: 'explore' }, autoBlock(s, 'explore'));
-    add(tr('기타', 'Other'), tr('자동 전투 한 턴 (잠든 적 제외)', 'Auto-fight one turn (skip sleepers)'), { t: 'fight' }, autoBlock(s, 'fight'));
+    add(tr('기타', 'Other'), switching ? tr('자동 탐색 → 자동 전투 한 턴', 'Auto-explore → fight one turn') : tr('자동 탐색', 'Auto-explore'), { t: 'explore' }, autoBlock(s, 'explore'));
+    add(tr('기타', 'Other'), tr('자동 전투 한 턴', 'Auto-fight one turn'), { t: 'fight' }, autoBlock(s, 'fight'));
     add(tr('기타', 'Other'), tr('휴식 (HP가 돌아올 때까지 대기)', 'Rest until HP recovers'), { t: 'rest' }, autoBlock(s, 'rest'));
+    if (auto) {
+      for (const a of out.filter(a => a.disabled)) {
+        const kind = a.act.t === 'stairs' ? 'travel' : a.act.t;
+        const decision = auto.decisions[kind];
+        if (decision?.pause && decision.why === a.why)
+          add(group, autoName(kind) + tr(' · 알림 확인', ' · Show alert'), { t: 'reviewRules', kind });
+      }
+    }
     s.dirs.forEach(d => add(tr('방향', 'Facing'), `${tr('방향만', 'Face')} ${DIR_ARROWS[d.dir]} ${dirName(d.dir)}${tr(' (턴 안 씀)', ' (no turn)')}`, { t: 'face', dir: d.dir }, d.dir === me.dir ? tr('이미 그쪽을 봄', 'Already facing this way') : ''));
     return out;
   }
 
-  // ── 안전 멈춤 (자동 행동 중) ── base: 자동 행동을 시작할 때, cur: 지금. 멈출 이유 글, 없으면 null
-  function safetyStop(base, cur) {
-    if (!base || !cur) return null;
-    if (cur.hp <= cur.maxhp * SAFE_HP) return `HP ${cur.hp}/${cur.maxhp} (${tr('40% 이하', '≤ 40%')})`;
-    if (cur.status) {
-      const label = cur.status !== base.status ? tr('새 상태이상', 'New condition') : tr('상태이상', 'Condition');
-      return `${label}: ${STATUS[cur.status] || cur.status}${cur.status === 'psn' && !cur.foes.length ? tr(' (보이는 적 없음)', ' (no visible enemies)') : ''}`;
-    }
-    if (cur.forced) return tr('모으기·난동 중에는 직접 행동을 고른다', 'Choose manually while charging or rampaging');
-    const newFx = cur.effects.filter(e => !base.effects.includes(e));
-    if (newFx.length) return `${tr('새 효과:', 'New effect:')} ${newFx.join(', ')}`;
-    const had = new Set(base.foes.map(f => f.id));
-    const fresh = cur.foes.filter(f => !had.has(f.id));
-    const position = f => `${f.name} (${f.x},${f.y}) E${f.id}${f.dx == null ? '' : ' ' + relText(f.dx, f.dy)}`;
-    if (fresh.length) return `${tr('새 적:', 'New enemy:')} ${fresh.map(position).join(', ')}`;
-    const sleepers = cur.foes.filter(f => f.sleeping && f.dist <= SLEEP_NEAR);
-    if (sleepers.length) return `${tr('가까이 잠든 적', 'Nearby sleeper')}: ${sleepers.map(position).join(', ')} (${tr('깨우지 않으려고 멈춤', 'stopped to avoid waking')})`;
-    if (cur.belly <= HUNGRY && base.belly > HUNGRY) return tr(`배고픔 ${Math.ceil(cur.belly)} (${HUNGRY} 이하)`, `Belly ${Math.ceil(cur.belly)} (≤ ${HUNGRY})`);
-    return null;
+  // The editor, controller and dungeon use the same schema. Only the settings
+  // are editable. Labels and supported actions always come from this page.
+  const automatic = ['fight', 'explore', 'travel', 'rest'];
+  const combat = ['fight', 'explore'];
+  const ruleInfo = {
+    hp: { label: tr('HP 비율 이하 (%)', 'HP at or below (%)'), min: 0, max: 100, value: 40 },
+    status: { label: tr('상태이상 (혼란 등)', 'Status condition (including confusion)') },
+    forced: { label: tr('모으기 또는 난동 중', 'Charging or rampaging') },
+    sleeper: { label: tr('잠든 적과의 거리 이하 (대각선 포함, 탐색 다음 칸도 확인)', 'Sleeper within tiles (including diagonals and the next exploration step)'), min: 1, max: 99, value: 2 },
+    exploreFight: { label: tr('자동 탐색이 전투로 전환될 때', 'Explore would start a fight'), actions: ['explore'] },
+    enemy: { label: tr('새로 보이는 적', 'Enemy enters sight') },
+    effect: { label: tr('새 시간제 효과', 'New timed effect') },
+    belly: { label: tr('배고픔이 기준 이하로 떨어질 때', 'Belly drops to or below'), min: 0, max: 100, value: 10 },
+    avoidSleep: { label: tr('잠든 적 공격 제외 (동시 피격 포함)', 'Avoid hitting sleepers, including collateral hits') },
+    avoidForced: { label: tr('지연·모으기·난동 기술 제외', 'Exclude delayed, charging and rampage moves'), actions: combat },
+  };
+  function defaultRules() {
+    return Object.fromEntries(Object.entries(ruleInfo).map(([id, info]) => {
+      const rule = { enabled: id !== 'exploreFight', response: 'stop' };
+      if (info.value != null) rule.value = info.value;
+      if (id === 'hp') rule.actions = Object.fromEntries(automatic.map(k => [k, true]));
+      return [id, rule];
+    }));
   }
-  // 자동 행동을 시작해도 되는지 (안 되면 이유)
-  function autoBlock(s, kind) {
-    const foes = s.mons.filter(m => m.hostile);
-    const cur = { ...s.me, foes };
-    const hazard = safetyStop(cur, cur);
-    if (hazard) return hazard;
-    if (kind === 'fight' && !foes.some(f => !f.sleeping)) return tr('깨어 있는 적이 안 보임', 'No awake enemy in sight');
-    if (kind === 'travel' && foes.some(f => !f.sleeping)) return tr('적이 보임', 'Enemy in sight');
-    if (kind === 'rest') {
-      if (foes.length) return tr('적이 보임', 'Enemy in sight');
-      if (cur.hp >= cur.maxhp) return tr('휴식할 필요 없음', 'Already at full HP');
-      if (cur.belly <= 0) return tr('배가 고파서 쉴 수 없음', 'Too hungry to rest');
+  const record = x => x && typeof x === 'object' && !Array.isArray(x);
+  function editRules(current, changes) {
+    if (!record(changes)) return null;
+    const next = structuredClone(current);
+    for (const [id, patch] of Object.entries(changes)) {
+      if (!Object.hasOwn(ruleInfo, id) || !record(patch)) return null;
+      const rule = next[id], info = ruleInfo[id];
+      for (const [key, value] of Object.entries(patch)) {
+        if (!Object.hasOwn(rule, key)) return null;
+        if (key === 'actions') {
+          if (!record(value)) return null;
+          for (const [kind, on] of Object.entries(value)) {
+            if (!automatic.includes(kind) || typeof on !== 'boolean') return null;
+            rule.actions[kind] = on;
+          }
+          continue;
+        }
+        if (key === 'enabled' && typeof value !== 'boolean') return null;
+        if (key === 'response' && !['stop', 'popup'].includes(value)) return null;
+        if (key === 'value' && (!Number.isInteger(value) || value < info.min || value > info.max)) return null;
+        rule[key] = value;
+      }
     }
-    return null;
+    return next;
+  }
+  function describeRules() {
+    return Object.entries(ruleInfo).map(([id, info]) => ({
+      id, label: info.label, min: info.min, max: info.max, actions: [...(info.actions || automatic)],
+    }));
+  }
+
+  // A key identifies a continuing condition, independent of its changing text.
+  // Edge events only persist across commands after a popup has fired.
+  function matches(rules, cur, { base, kind, switching, step, filters = [], active = new Set() } = {}) {
+    const out = [];
+    const add = (id, why, detail = '') => {
+      if (rules[id].enabled) out.push({ id, key: id + '/' + detail, why, response: rules[id].response });
+    };
+    const hp = rules.hp;
+    if ((kind ? hp.actions[kind] : Object.values(hp.actions).some(Boolean)) && cur.hp * 100 <= cur.maxhp * hp.value)
+      add('hp', `HP ${cur.hp}/${cur.maxhp} (${tr(hp.value + '% 이하', '≤ ' + hp.value + '%')})`);
+    if (cur.status) {
+      const label = base && cur.status !== base.status ? tr('새 상태이상', 'New condition') : tr('상태이상', 'Condition');
+      add('status', `${label}: ${STATUS[cur.status] || cur.status}${cur.status === 'psn' && !cur.foes.length ? tr(' (보이는 적 없음)', ' (no visible enemies)') : ''}`, cur.status);
+    }
+    if (cur.forced) add('forced', cur.forcedName || ruleInfo.forced.label, cur.forcedName);
+    if (switching) add('exploreFight', ruleInfo.exploreFight.label);
+    for (const f of cur.foes) {
+      const pos = `${f.name} (${f.x},${f.y}) E${f.id}${f.dx == null ? '' : ' ' + relText(f.dx, f.dy)}`;
+      if (active.has('enemy/' + f.id) || (base && !base.foes.some(b => b.id === f.id)))
+        add('enemy', tr('새 적: ', 'New enemy: ') + pos, f.id);
+      if (f.sleeping && (f.dist <= rules.sleeper.value || (step && Math.max(Math.abs(f.x - step.fx), Math.abs(f.y - step.fy)) <= rules.sleeper.value)))
+        add('sleeper', tr('가까이 잠든 적: ', 'Nearby sleeper: ') + pos + (f.dist > rules.sleeper.value ? tr(' (다음 칸)', ' (next step)') : ''), f.id);
+    }
+    for (const fx of cur.effects || []) {
+      if (active.has('effect/' + fx) || (base && !base.effects.includes(fx))) add('effect', tr('새 효과: ', 'New effect: ') + fx, fx);
+    }
+    const limit = rules.belly.value;
+    if (cur.belly <= limit && (base?.belly > limit || active.has('belly/')))
+      add('belly', tr(`배고픔 ${Math.ceil(cur.belly)} (${limit} 이하)`, `Belly ${Math.ceil(cur.belly)} (≤ ${limit})`));
+    for (const id of filters) add(id, ruleInfo[id].label + tr(' — 안전한 행동 없음', ' — no safe action'));
+    return out;
+  }
+  const reasons = hits => hits.map(h => h.why).join(' · ');
+  function safetyStop(base, cur) {
+    return base && cur ? reasons(matches(defaultRules(), cur, { base })) || null : null;
+  }
+  function autoDecision(rules, cur, kind, { target, filters = [], noPlan, step, active, unsafeHit, fightLimit = 0.3 } = {}) {
+    const canFight = target ?? cur.foes.some(f => !rules.avoidSleep.enabled || !f.sleeping);
+    const switching = kind === 'explore' && canFight;
+    const fight = switching || kind === 'fight';
+    const excluded = new Set(fight ? filters : []);
+    if (unsafeHit) excluded.add('avoidSleep');
+    const hits = matches(rules, cur, { kind: fight ? 'fight' : kind, switching, step, filters: excluded, active });
+    let native = '';
+    if (fight && !canFight && rules.avoidSleep.enabled && !cur.foes.some(f => !f.sleeping))
+      native = tr('깨어 있는 적이 안 보임', 'No awake enemy in sight');
+    else if (fight && !canFight) native = tr('상대할 수 있는 적이 안 보임', 'No eligible enemy in sight');
+    else if (fight && cur.hp < cur.maxhp * fightLimit) native = tr('자동 전투 불가 (HP 30% 미만)', 'Cannot auto-fight below 30% HP');
+    else if (fight && noPlan) native = tr('할 수 있는 전투 행동 없음', 'No combat action available');
+    else if (kind === 'travel' && canFight) native = tr('적이 보임', 'Enemy in sight');
+    else if (kind === 'rest') {
+      if (cur.foes.length) native = tr('적이 보임', 'Enemy in sight');
+      else if (cur.hp >= cur.maxhp && !cur.status) native = tr('휴식할 필요 없음', 'Already at full HP');
+      else if (cur.belly <= 0) native = tr('배가 고파서 쉴 수 없음', 'Too hungry to rest');
+    }
+    return { switching, hits, why: reasons(hits) || native };
+  }
+  function autoBlock(s, kind) {
+    if (s.automation) return s.automation.decisions[kind].why;
+    return autoDecision(defaultRules(), { ...s.me, foes: s.mons.filter(m => m.hostile) }, kind).why;
   }
 
   // ── 턴 묶음 ── 입력 전후 상태를 견주어 내 행동·적 행동·데미지·새 상태를 한데 모은다
@@ -329,6 +427,8 @@ const AgentCore = (() => {
     if (st.dead) return tr('쓰러졌다 (창의 안내를 따른다)', 'Fainted. Follow the dialog.');
     const turn = `${tr('턴', 'Turn')} ${st.turn}`;
     if (st.modal) return `${turn}: ${dialog}`;
+    if (st.snap?.automation?.popup) return tr('자동 행동 규칙 알림 확인 필요', 'Automation paused. Acknowledge the alert.');
+    if (st.snap?.automation?.draft) return tr('자동 행동 규칙 편집 중', 'Editing automation rules');
     if (st.auto) return tr(`${turn}: 자동 행동(${autoName(st.auto)}) 중… (멈추기로 끊을 수 있음)`, `${turn}: Auto (${st.auto}) running… Stop to interrupt.`);
     if (!st.idle) return tr(`${turn}: 처리 중… (지금 입력은 거절됨)`, `${turn}: Processing… Input unavailable.`);
     return tr(`${turn} 완료, 입력 대기 중`, `${turn} complete, waiting for input`);
@@ -339,7 +439,7 @@ const AgentCore = (() => {
     return { ...s, actions: (acts || actions(s)).filter(a => !a.disabled).map(a => ({ label: a.label, act: a.act })) };
   }
 
-  return { accountText, autoName, groupItems, itemHint, DIR_NAMES, DIR_ARROWS, SAFE_HP, SLEEP_NEAR, dirName, relText, statusLines, mapLines, stairsLine, nearbyLines, monLine, actions, safetyStop, autoBlock, bundleTitle, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
+  return { accountText, autoName, groupItems, itemHint, DIR_NAMES, DIR_ARROWS, defaultRules, describeRules, editRules, matches, reasons, autoDecision, dirName, relText, statusLines, mapLines, stairsLine, nearbyLines, monLine, actions, safetyStop, autoBlock, bundleTitle, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = AgentCore;

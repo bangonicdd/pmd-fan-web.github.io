@@ -1016,3 +1016,17 @@ body.agent-mode .code-box input { min-width: 0; }
 #agent-panel.full .agent-group { display: inline-block; vertical-align: top; min-width: 260px; margin-right: 16px; }
 #agent-log pre { max-height: 360px; overflow: auto; }
 #agent-events time { color: #9cc8ff; }
+
+#agent-rules { width: min(36rem, 94vw); max-height: 90dvh; box-sizing: border-box; padding: 0 1rem 1rem; color: #eef; background: #101c34; border: 1px solid #7094d6; border-radius: 10px; font-size: 15px; line-height: 1.55; }
+#agent-rules::backdrop { background: #040914cc; }
+#agent-rules h2 { font-size: 1.2rem; color: #ffd35a; }
+#agent-rules fieldset { margin: .7rem 0; min-width: 0; border: 1px solid #45639a; border-radius: 6px; }
+#agent-rules legend { font-weight: bold; color: #abd2ff; }
+#agent-rules label { display: inline-block; padding: .2rem 0; }
+#agent-rules input, #agent-rules select, #agent-rules button { font: inherit; accent-color: #82bdff; }
+#agent-rules input[type=number] { width: 5em; }
+#agent-rules select, #agent-rules button { max-width: 100%; padding: .3rem .55rem; border-radius: 5px; border: 1px solid #7297d3; background: #203866; color: white; cursor: pointer; }
+#agent-rules footer { position: sticky; bottom: -1rem; background: #101c34; padding: .6rem 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+#agent-rules button:first-child, #agent-rules [data-rule=acknowledge] { background: #ffd35a; color: #101c34; font-weight: bold; }
+#agent-rules :focus-visible { outline: 2px solid #ffe190; outline-offset: 2px; }
+#agent-rules pre { white-space: pre-wrap; overflow-wrap: anywhere; }

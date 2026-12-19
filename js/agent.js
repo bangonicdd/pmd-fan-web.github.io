@@ -95,6 +95,13 @@ const AgentView = (() => {
     if (!act || typeof act.t !== 'string') return reject(L('잘못된 행동', 'Invalid action'));
     if ((act.t === 'choose' && !Number.isInteger(act.i)) || (act.t === 'click' && !Number.isInteger(act.k))) return reject(L('잘못된 선택 번호', 'Invalid choice number'));
     const v = view();
+    const auto = v.snap?.automation;
+    if (['rules', 'reviewRules', 'editRules', 'applyRules', 'resetRules', 'cancelRules', 'acknowledge'].includes(act.t)) {
+      const result = D().ruleAction(act);
+      return result.ok ? done(L('턴을 쓰지 않았다', 'No turn spent')) : reject(result.why);
+    }
+    if (auto?.draft || (auto?.popup && !auto.deferred))
+      return reject(auto.popup?.why || L('자동 행동 규칙 편집 중', 'Editing automation rules'));
     if (act.t === 'town' || act.t === 'quantity') {
       const result = AgentTown.perform(act, v);
       return result.ok ? done(result.why) : reject(result.why);
@@ -215,6 +222,90 @@ const AgentView = (() => {
     const list = loadEvents().slice(-30).reverse();
     return block('events', L('사건 목록 (구조·편지·임무, 최근 30개)', 'Events (last 30 rescues, letters and missions)'), list.length ? `<ul class="agent-events">${list.map(e => `<li><time>${esc(timeText(e.at))}</time> [${esc(e.kind)}] ${esc(e.text)}</li>`).join('')}</ul>` : L('<p>아직 없음</p>', '<p>No events yet</p>'));
   }
+  // Keep the native <dialog> outside the refreshed panel. A status update
+  // must not move focus or replace a numeric field while it is being edited.
+  let ruleDialog = null, dialogKey = '';
+  const ruleTitle = L('자동 행동 규칙', 'Automation rules');
+  const ruleButton = (t, label) => `<button type="button" data-rule="${t}">${esc(label)}</button>`;
+  function ruleForm(auto) {
+    const check = (key, label, on) => `<label><input type="checkbox" data-key="${key}"${on ? ' checked' : ''}> ${esc(label)}</label>`;
+    const fields = auto.definitions.map(({ id, label, min, max, actions }) => {
+      const rule = auto.draft[id];
+      const number = min == null ? '' : `<input type="number" required data-key="value" min="${min}" max="${max}" value="${rule.value}" aria-label="${esc(label)}">`;
+      const targets = actions.map(k => rule.actions ? check(k, AgentCore.autoName(k), rule.actions[k]) : AgentCore.autoName(k)).join(' · ');
+      return `<fieldset data-id="${id}"><legend>${esc(label)}</legend>
+        ${check('enabled', L('사용', 'Enabled'), rule.enabled)} ${number}
+        <label>${L('대응', 'Response')} <select data-key="response">
+          <option value="stop">${L('자동 행동 멈추기', 'Stop automatic play')}</option>
+          <option value="popup"${rule.response === 'popup' ? ' selected' : ''}>${L('일시 정지 및 알림 표시', 'Pause and show a popup')}</option>
+        </select></label><div>${L('적용 대상', 'Applies to')} · ${targets}</div></fieldset>`;
+    });
+    return `<p>${L('새로고침하면 기본값으로 돌아갑니다. 알림은 직접 조작도 멈춥니다. 기술 필터는 안전한 행동이 없을 때만 멈춥니다.',
+      'Reloading restores defaults. Popups also pause manual input. Move filters stop play only when no safe action remains.')}</p>
+      ${fields.join('')}<footer>${ruleButton('applyRules', L('적용', 'Apply'))}
+      ${ruleButton('cancelRules', L('취소', 'Cancel'))} ${ruleButton('resetRules', L('기본값 복원', 'Restore defaults'))}</footer>`;
+  }
+  function ruleValues() {
+    const changes = {};
+    for (const field of ruleDialog.querySelectorAll('fieldset')) {
+      const patch = changes[field.dataset.id] = {};
+      for (const input of field.querySelectorAll('[data-key]')) {
+        const key = input.dataset.key;
+        if (key === 'value') patch.value = input.valueAsNumber;
+        else if (key === 'response') patch.response = input.value;
+        else if (key === 'enabled') patch.enabled = input.checked;
+        else (patch.actions ??= {})[key] = input.checked;
+      }
+    }
+    return changes;
+  }
+  function showRules(auto, acts) {
+    const alert = auto && !auto.deferred && auto.popup;
+    const key = alert ? 'alert' + alert.token : auto?.draft ? JSON.stringify(auto.draft) : '';
+    if (key === dialogKey) return;
+    dialogKey = key;
+    if (ruleDialog) { ruleDialog.close(); ruleDialog.remove(); ruleDialog = null; }
+    if (!key) return;
+    const box = ruleDialog = document.createElement('dialog');
+    box.id = 'agent-rules';
+    box.setAttribute('aria-labelledby', 'agent-rule-title');
+    if (alert) {
+      box.setAttribute('role', 'alertdialog');
+      box.setAttribute('aria-describedby', 'agent-rule-reasons');
+    }
+    box.innerHTML = `<h2 tabindex="-1" id="agent-rule-title">${ruleTitle}</h2>` + (alert
+      ? `<ul id="agent-rule-reasons">${alert.hits.map(h => `<li>${esc(h.why)}</li>`).join('')}</ul>
+        ${lastBundle ? pre([AgentCore.bundleTitle(lastBundle, true), ...lastBundle.lines, ...lastBundle.summary]) : ''}
+        ${ruleButton('acknowledge', acts[0].label)}` : ruleForm(auto));
+    box.oncancel = e => {
+      e.preventDefault();
+      if (!alert) perform({ t: 'cancelRules' });
+    };
+    box.onkeydown = e => {
+      e.stopPropagation();
+      if (alert && (e.key === 'Enter' || e.repeat && e.key === ' ')) e.preventDefault();
+    };
+    if (!alert) box.oninput = () => {
+      const changes = ruleValues();
+      const result = D().ruleAction({ t: 'editRules', changes });
+      if (result.ok) dialogKey = JSON.stringify(result.draft);
+    };
+    box.onclick = e => {
+      const button = e.target.closest('[data-rule]');
+      if (!button || box !== ruleDialog || !box.contains(button)) return;
+      const t = button.dataset.rule;
+      if (t === 'applyRules') {
+        for (const field of box.querySelectorAll('input[type=number]')) if (!field.reportValidity()) return;
+        perform({ t, changes: ruleValues() });
+      } else {
+        if (t === 'resetRules') dialogKey = 'reset';
+        perform(alert ? { t, token: alert.token } : { t });
+      }
+    };
+    document.body.append(box);
+    box.showModal();
+    box.querySelector('h2').focus();
+  }
   function render(force) {
     if (!panel) return;
     const v = view();
@@ -238,10 +329,9 @@ const AgentView = (() => {
       parts.push(block('nearby', L('3. 주변', '3. Nearby'), pre(AgentCore.nearbyLines(s))));
       let actHtml;
       if (v.modal) actHtml = modalBlock(v.modal);
-      else if (v.auto) actHtml = `<p>${L(`자동 행동(${esc(AgentCore.autoName(v.auto))}) 중이다. 안전 멈춤: HP 40% 이하, 새 상태이상, 새 적, 가까운 잠든 적.`,
-        `Automatic play (${esc(v.auto)}). Stops at ≤40% HP, a new condition, a new enemy or a nearby sleeper.`)}</p><button type="button" data-agent-act='{"t":"stop"}'>${L('자동 행동 멈추기', 'Stop automatic play')}</button>`;
-      else if (!v.idle) actHtml = `<p>${L('처리 중이다. 지금 누르면 거절된다.', 'Processing. Input unavailable.')}</p>`;
-      else actHtml = actButtons(acts, s.bag);
+      else if (s.automation.popup || s.automation.draft) actHtml = `<p>${esc(s.automation.popup?.why || ruleTitle)}</p>`;
+      else if (v.auto || v.idle) actHtml = actButtons(acts, s.bag);
+      else actHtml = `<p>${L('처리 중이다. 지금 누르면 거절된다.', 'Processing. Input unavailable.')}</p>`;
       parts.push(block('actions', L('4. 할 수 있는 행동', '4. Actions'), actHtml));
       if (lastBundle) parts.push(block('bundle', AgentCore.bundleTitle(lastBundle, v.modal),
         pre([...lastBundle.lines.map(t => `· ${t}`), ...(lastBundle.summary.length ? [L('요약:', 'Summary:'), ...lastBundle.summary.map(t => `  ${t}`)] : [])])));
@@ -261,6 +351,7 @@ const AgentView = (() => {
     }
     const scroll = panel.scrollTop, editing = document.activeElement?.id === 'agent-quantity';
     panel.innerHTML = parts.join('');
+    showRules(v.snap?.automation, v.snap?.automation?.popup ? AgentCore.actions(v.snap) : []);
     AgentTown.afterRender(panel, editing);
     panel.scrollTop = scroll;
     if (newDialog) panel.querySelector('#agent-actions')?.scrollIntoView({ block: 'nearest' });
@@ -305,7 +396,7 @@ const AgentView = (() => {
     panel.id = 'agent-panel'; panel.setAttribute('aria-label', L('AI·텍스트 모드', 'AI text mode'));
     document.body.appendChild(panel);
     panel.addEventListener('click', e => {
-      const b = e.target.closest('[data-agent-act]'); if (!b) return;
+      const b = e.target.closest('[data-agent-act]'); if (!b || !panel.contains(b)) return;
       e.preventDefault(); e.stopPropagation();
       let act; try { act = JSON.parse(b.dataset.agentAct); } catch (err) { return; }
       perform(act);
@@ -329,7 +420,20 @@ const AgentView = (() => {
       if (detail?.learned) learnedMoves.push(detail.learned);
       fullLog.push({ text: AgentCore.plain(e.text), turn: e.turn, floor: e.floor, n: logN++, defeated: detail?.defeated });
     });
-    Dungeon.agent.setAutoGuard(a => AgentCore.safetyStop(a.agentBase, Dungeon.agent.safety()));
+    // A key held across an alert must be released before it can act again.
+    const pressed = new Set(), held = new Set();
+    document.addEventListener('focusin', e => {
+      if (ruleDialog?.contains(e.target)) for (const code of pressed) held.add(code);
+    });
+    window.addEventListener('keydown', e => {
+      if (!e.repeat) { pressed.add(e.code); held.delete(e.code); }
+      if (ruleDialog) held.add(e.code);
+      if (e.repeat && held.has(e.code) && (!ruleDialog || ['Enter', 'NumpadEnter', 'Space'].includes(e.code))) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+    window.addEventListener('keyup', e => { pressed.delete(e.code); held.delete(e.code); }, true);
     setInterval(() => render(false), 120);
     render(true);
   }
@@ -344,7 +448,7 @@ const AgentView = (() => {
     get on() { return on; },
     state: () => stateJson(view()),
     act: a => (on ? perform(a) : { ok: false, why: L('AI·텍스트 모드가 꺼져 있다 (?agent=1 또는 첫 화면 버튼으로 켠다)', 'AI text mode is off. Enable it on the title screen or with ?agent=1.') }),
-    text() { return panel ? panel.innerText : ''; },
+    text() { return panel ? panel.innerText + (ruleDialog ? '\n' + ruleDialog.innerText : '') : ''; },
     events: loadEvents,
   };
   window.AgentMode = api;

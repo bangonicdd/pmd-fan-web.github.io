@@ -7,7 +7,7 @@ const Dungeon = (() => {
   const T = { base: 0, cursor: 0, moveEnd: 0, busyUntil: 0 };
   const LOG = [];
   let canvas, ctx, mini, mctx, rafId = 0, logicTimer = 0, pendingKey = null;
-  let logHook = null, autoGuard = null;   // AI·텍스트 모드 (js/agent.js)가 거는 갈고리. 보통 화면에서는 늘 null
+  let logHook = null;   // AI·텍스트 모드 (js/agent.js)가 거는 갈고리. 보통 화면에서는 늘 null
   let turnHook = null;
   let hudCache = '', logCache = '', moveCache = '', quickCache = '';
 
@@ -523,6 +523,7 @@ const Dungeon = (() => {
     return ((t ^ t >>> 14) >>> 0) / 4294967296;
   }
   function newFloor() {
+    if (agentMode()) resetAlerts();
     if (!run.shinySeed || run.shinySeed.floor !== run.floor) run.shinySeed = { floor: run.floor, seed: (Math.random() * 4294967296) >>> 0 };
     run.shinyN = 0;
     run.p.partners = dungeonById(run.dungeon).pure ? -1 : (run.party || []).length;   // 혼자 탐험 보정 (afterPlayer와 같게). 청정의 탑은 보정 없음
@@ -2265,16 +2266,20 @@ const Dungeon = (() => {
   }
 
   // ───────────────────────── 플레이어 행동 ─────────────────────────
-  function act(action) {
+  function act(action, immediateFight = false) {
+    if (agentBlocked()) return false;
     if (!D || D.dead || busy() || UI.isOpen()) return false;
     if (!turnHook) return resolveAction(action);
     // Capture each native turn, including individual automatic steps.
-    const automatic = !!D.auto; // A safety stop can clear D.auto during resolution.
-    const finish = turnHook(agentSnapshot(), action);
+    const kind = immediateFight ? 'fight' : D.auto?.kind;
+    const floor = D, base = agentSafety(), automatic = !!D.auto;
+    const finish = turnHook(agentSnapshot(false), action);
     const result = resolveAction(action);
     if (result && D && run) {
       if (!automatic) agentAuto = null;
-      finish(agentSnapshot());
+      finish(agentSnapshot(false));
+      if (D === floor && !D.dead) settleRules(base, kind);
+      else resetAlerts();
     }
     return result;
   }
@@ -2712,8 +2717,7 @@ const Dungeon = (() => {
       else if (D.auto && D.auto.toStairs && Game.save.settings.autoDescend) {
         const travel = D.auto;
         D.prompts.push(() => {
-          const why = travel.agent && autoGuard && autoGuard(travel);
-          if (why) { stopAuto(L(`자동 멈춤: ${why}`, `Auto stopped: ${why}`)); stairsPrompt(); }
+          if (travel.agent && (D.auto !== travel || ruleStop(checkAuto('travel')))) stairsPrompt();
           else descend();
         });
       }
@@ -3402,21 +3406,23 @@ const Dungeon = (() => {
     if (!D || D.dead) return;
     const agent = agentMode();
     if (agent) {
-      if (busy() || UI.isOpen() || D.prompts.length) return;
-      const why = AgentCore.autoBlock(agentSnapshot(), kind);
-      if (why) { log(L(`자동 멈춤: ${why}`, `Auto stopped: ${why}`), now()); return; }
-      extra = { ...extra, agent: true, agentBase: agentSafety() };
+      if (busy() || UI.isOpen() || D.prompts.length || agentBlocked()) return;
+      const decision = checkAuto(kind);
+      if (ruleStop(decision)) return;
+      if (kind === 'fight' || decision.switching) {
+        const start = run.turns || 0;
+        performFight(decision.plan, true);
+        if (kind === 'explore' && run.turns > start) agentAuto = { kind, start };
+        return;
+      }
+      extra = { ...extra, agent: true };
     }
-    const foesNow = () => agent ? engageable().filter(f => f.status !== 'slp') : engageable();
     const command = agent && (kind === 'rest' || kind === 'explore') ? { kind, start: run.turns || 0 } : null;
-    if ((kind === 'explore' && foesNow().length) || (agent && kind === 'fight')) {
-      autoFight(agent ? { skipSleep: true } : undefined);
-      // Exploration can resolve immediately as one fight without setting D.auto.
-      if (command && run.turns > command.start) agentAuto = command;
-      return;
+    if (!agent) {
+      if (kind === 'explore' && engageable().length) { autoFight(); return; }
+      if (kind !== 'fight' && (kind === 'rest' ? hostilesVisible() : engageable()).length) { log(L('근처에 적이 있어서 할 수 없다!', "Can't do that with enemies nearby!"), now()); return; }
+      if (kind === 'rest' && P().hp >= P().maxhp && !P().status) { log(L('휴식할 필요가 없다.', 'No need to rest.'), now()); return; }
     }
-    if (kind !== 'fight' && (kind === 'rest' ? hostilesVisible() : foesNow()).length) { log(L('근처에 적이 있어서 할 수 없다!', "Can't do that with enemies nearby!"), now()); return; }
-    if (kind === 'rest' && P().hp >= P().maxhp && !P().status) { log(L('휴식할 필요가 없다.', 'No need to rest.'), now()); return; }
     D.auto = { kind, hp: P().hp, n: 0, ...extra };
     if (agent) agentAuto = command;
   }
@@ -3435,24 +3441,33 @@ const Dungeon = (() => {
   function autoTick() {
     const a = D.auto, p = P();
     if (!a) return;
-    if (a.agent && autoGuard) { const why = autoGuard(a); if (why) { stopAuto(L(`자동 멈춤: ${why}`, `Auto stopped: ${why}`)); return; } }   // AI·텍스트 모드의 안전 멈춤
+    if (a.agent && ruleStop(checkAuto(a.kind, true))) return;
     const chip = D.wxChip || 0; D.wxChip = 0;   // 모래바람 데미지는 '공격을 받았다'로 치지 않는다 (HP가 위험해지면 멈춘다)
     if ((p.hp + chip < a.hp || (chip && p.hp <= p.maxhp * DANGER_HP)) && a.kind !== 'fight') { stopAuto(p.belly <= 0 ? L('배가 고파서 HP가 줄고 있다! 무언가 먹어야 한다.', 'Hunger is draining HP! Eat something.') : L('공격을 받았다!', 'You were attacked!')); return; }
     a.hp = p.hp;
     if (++a.n > 800) { stopAuto(); return; }
     if (a.kind === 'fight') { autoFight(); D.auto = null; return; }
-    if ((a.kind === 'rest' ? hostilesVisible() : a.agent ? engageable().filter(f => f.status !== 'slp') : engageable()).length) { stopAuto(L('적이 나타났다! (O: 자동 전투 한 턴)', 'An enemy appeared! (O: one turn of auto battle)')); return; }
+    if (!a.agent && (a.kind === 'rest' ? hostilesVisible() : engageable()).length) { stopAuto(L('적이 나타났다! (O: 자동 전투 한 턴)', 'An enemy appeared! (O: one turn of auto battle)')); return; }
     if (a.kind === 'rest') {
-      if (p.hp >= p.maxhp && !p.status) { stopAuto(L('HP가 가득 찼다.', 'HP is full.')); return; }
-      if (p.belly <= 0) { stopAuto(); return; }
+      if (!a.agent && p.hp >= p.maxhp && !p.status) { stopAuto(L('HP가 가득 찼다.', 'HP is full.')); return; }
+      if (!a.agent && p.belly <= 0) { stopAuto(); return; }
       act({ t: 'wait' }); return;
     }
+    const step = autoStep(a, p);
+    if (!step) return;
+    const r = act({ t: 'move', dir: dirIndex(step.fx - p.x, step.fy - p.y) });
+    if (!r) stopAuto();
+  }
+  // Preview only when a visible sleeper is just outside the configured radius.
+  // Use a copy of the command so previews never consume discovery notices.
+  function autoStep(a, p, preview = false) {
+    const stop = preview ? () => {} : stopAuto, note = preview ? () => {} : log;
     let step = null;
     const AO = { known: true, blockMons: true, seenOnly: true, self: p, avoidTraps: true, passAllies: true, straight: { dir: p.dir } };
     if (a.kind === 'travel') {
-      if (p.x === a.x && p.y === a.y) { stopAuto(); return; }
+      if (p.x === a.x && p.y === a.y) { stop(); return; }
       step = bfs(p.x, p.y, (x, y) => x === a.x && y === a.y, AO);
-      if (!step) { stopAuto(L('그곳까지 갈 수 없다.', "Can't get there.")); return; }
+      if (!step) { stop(L('그곳까지 갈 수 없다.', "Can't get there.")); return; }
     } else {
       // 자동 탐색은 계단 칸을 밟고 지나가지 않는다 (계단으로 갈 때만 밟는다, v0.99)
       if (D.stairs) AO.avoid = (x, y) => x === D.stairs.x && y === D.stairs.y;
@@ -3460,26 +3475,26 @@ const Dungeon = (() => {
       const sos = D.mons.find(m => m.npc && m.mission && seen(m) && !(D.npcSeen && D.npcSeen.has(m)));
       if (sos) {
         if (Math.max(Math.abs(sos.x - p.x), Math.abs(sos.y - p.y)) <= 1) {
-          (D.npcSeen = D.npcSeen || new Set()).add(sos);
-          stopAuto(L(`구조할 ${jo(spName(sos.sp), '이')} 바로 옆에 있다! (그쪽으로 움직이면 구조)`, `${spName(sos.sp)}, who needs rescue, is right next to you! (Move toward it to rescue)`)); return;
+          if (!preview) (D.npcSeen = D.npcSeen || new Set()).add(sos);
+          stop(L(`구조할 ${jo(spName(sos.sp), '이')} 바로 옆에 있다! (그쪽으로 움직이면 구조)`, `${spName(sos.sp)}, who needs rescue, is right next to you! (Move toward it to rescue)`)); return;
         }
         step = bfs(p.x, p.y, (x, y) => Math.max(Math.abs(sos.x - x), Math.abs(sos.y - y)) <= 1, AO);
-        if (!a.toSos) { a.toSos = true; log(L(`구조할 ${jo(spName(sos.sp), '을')} 발견했다!`, `Found ${spName(sos.sp)}, who needs rescue!`), now()); }
+        if (!a.toSos) { a.toSos = true; note(L(`구조할 ${jo(spName(sos.sp), '을')} 발견했다!`, `Found ${spName(sos.sp)}, who needs rescue!`), now()); }
       }
       // 켈리몬 상점: 상인이 처음 보이면 옆까지 가서 멈춘다 (v0.99)
       const shop = !step && D.mons.find(m => m.shopkeeper && m.npc && m.hp > 0 && seen(m));
       if (shop && !D.shopNoted) {
-        if (cheb(shop, p) <= 1) { D.shopNoted = true; stopAuto(L('켈리몬 상점이 바로 앞에 있다! (켈리몬 쪽으로 움직이면 상점 · O: 계속 탐색)', 'A Kecleon Shop is right ahead! (Move toward Kecleon to shop · O: keep exploring)')); return; }
+        if (cheb(shop, p) <= 1) { if (!preview) D.shopNoted = true; stop(L('켈리몬 상점이 바로 앞에 있다! (켈리몬 쪽으로 움직이면 상점 · O: 계속 탐색)', 'A Kecleon Shop is right ahead! (Move toward Kecleon to shop · O: keep exploring)')); return; }
         step = bfs(p.x, p.y, (x, y) => Math.max(Math.abs(shop.x - x), Math.abs(shop.y - y)) <= 1, AO);
-        if (step && !a.toShop) { a.toShop = true; log(L('켈리몬 상점을 발견했다!', 'Found a Kecleon Shop!'), now()); }
+        if (step && !a.toShop) { a.toShop = true; note(L('켈리몬 상점을 발견했다!', 'Found a Kecleon Shop!'), now()); }
       }
       // 계단이 처음 보이면 앞까지 가서 멈춘다 (구조 대상처럼. 다시 O를 누르면 남은 곳을 계속 탐색, v0.99)
       const st = D.stairs;
       if (!step && st && !D.stairsNoted && !D.stairsHidden && D.explored[idx(st.x, st.y)]) {
         const d = Math.max(Math.abs(st.x - p.x), Math.abs(st.y - p.y));
-        if (d <= 1) { D.stairsNoted = true; stopAuto(d ? L(`계단이 바로 앞에 있다! (계단으로 움직이면 ${goWord()}간다 · O: 계속 탐색)`, `The stairs are right ahead! (Move onto them to go ${goWord()} · O: keep exploring)`) : L('계단 위에 있다! (O: 계속 탐색)', "You're on the stairs! (O: keep exploring)")); return; }
+        if (d <= 1) { if (!preview) D.stairsNoted = true; stop(d ? L(`계단이 바로 앞에 있다! (계단으로 움직이면 ${goWord()}간다 · O: 계속 탐색)`, `The stairs are right ahead! (Move onto them to go ${goWord()} · O: keep exploring)`) : L('계단 위에 있다! (O: 계속 탐색)', "You're on the stairs! (O: keep exploring)")); return; }
         step = bfs(p.x, p.y, (x, y) => Math.max(Math.abs(st.x - x), Math.abs(st.y - y)) <= 1 && !(x === st.x && y === st.y), AO);
-        if (step && !a.toStairsSeen) { a.toStairsSeen = true; log(L('계단을 발견했다!', 'Found the stairs!'), now()); }
+        if (step && !a.toStairsSeen) { a.toStairsSeen = true; note(L('계단을 발견했다!', 'Found the stairs!'), now()); }
       }
       // 아이템: 이미 본 바닥의 아이템 (일부러 내려놓거나 던진 것은 빼고, 가방이 가득 차 못 주운 것은 지금 들어갈 자리가 있으면)
       const wantItem = (x, y) => {
@@ -3493,15 +3508,14 @@ const Dungeon = (() => {
       if (!step) {
         const s = D.stairs;
         if (!D.stairsHidden && D.explored[idx(s.x, s.y)]) {
-          if (p.x === s.x && p.y === s.y) { stopAuto(); D.prompts.push(Game.save.settings.autoDescend ? descend : stairsPrompt); return; }
+          if (p.x === s.x && p.y === s.y) { stop(); if (!preview) D.prompts.push(Game.save.settings.autoDescend ? descend : stairsPrompt); return; }
           step = bfs(p.x, p.y, (x, y) => x === s.x && y === s.y, AO);
-          if (!step) { stopAuto(L('계단까지 갈 수 없다.', "Can't reach the stairs.")); return; }
-          if (!a.toStairs) { a.toStairs = true; log(L('탐색 완료. 계단으로 향한다.', 'Exploration done. Heading to the stairs.'), now()); }
-        } else { stopAuto(L('더 이상 탐색할 곳이 없다.', 'Nowhere left to explore.')); return; }
+          if (!step) { stop(L('계단까지 갈 수 없다.', "Can't reach the stairs.")); return; }
+          if (!a.toStairs) { a.toStairs = true; note(L('탐색 완료. 계단으로 향한다.', 'Exploration done. Heading to the stairs.'), now()); }
+        } else { stop(L('더 이상 탐색할 곳이 없다.', 'Nowhere left to explore.')); return; }
       }
     }
-    const r = act({ t: 'move', dir: dirIndex(step.fx - p.x, step.fy - p.y) });
-    if (!r) stopAuto();
+    return step;
   }
   const AUTO_STOP_HP = 0.3;   // 자동 전투는 HP가 이보다 낮으면 멈춘다
   // 자동으로 상대할 수 있는 적 (v0.100): 지금 공격이 닿거나(옆·직선 기술·주변 기술), 바닥으로 걸어가 옆에 설 수 있는 적.
@@ -3533,17 +3547,23 @@ const Dungeon = (() => {
   }
   const approachPath = (p, f) => bfs(p.x, p.y, (x, y) => Math.max(Math.abs(x - f.x), Math.abs(y - f.y)) <= 1 && diagOK(x, y, Math.sign(f.x - x), Math.sign(f.y - y)), { blockMons: true, self: p, avoidTraps: true, passAllies: true, max: 1500 });
   const engageable = () => { const p = P(); return hostilesVisible().filter(f => canHitNow(p, f) || approachPath(p, f)); };
-  // opts.skipSleep (AI·텍스트 모드): 잠든 적은 고르지 않는다
-  function autoFight(opts) {
+  function autoFight() {
     const p = P();
     if (!hostilesVisible().length) { log(L('주변에 적이 없다.', 'No enemies nearby.'), now()); return; }
-    let foes = engageable();
-    if (opts?.skipSleep && foes.length) {
-      foes = foes.filter(f => f.status !== 'slp');
-      if (!foes.length) { log(L('잠든 적뿐이라 깨우지 않으려고 자동 전투를 하지 않았다.', 'Only sleeping enemies, so auto battle left them alone.'), now()); return; }
-    }
+    const foes = engageable();
     if (!foes.length) { log(L('닿지 않는 곳에 있는 적뿐이다.', 'Only enemies you cannot reach.'), now()); return; }
     if (p.hp < p.maxhp * AUTO_STOP_HP) { log(L('HP가 너무 낮다! 직접 조작하세요.', 'HP is too low! Take control yourself.'), now()); return; }
+    performFight(planFight(foes));
+  }
+  function performFight(plan, agent = false) {
+    if (!plan) return;
+    if (plan.face != null) P().dir = plan.face;
+    act(plan.action, agent);
+  }
+  // Planning must not spend PP, rotate the player or draw random numbers.
+  function planFight(foes, filters) {
+    const p = P();
+    const skill = (best, face) => ({ face, action: { t: 'skill', slot: best.slot, autoFace: false } });
     // 지금 칠 수 있는 적 → 아니면 걸어서 가장 가까이 갈 수 있는 적
     let tgt = foes.filter(f => canHitNow(p, f)).sort((a, b) => cheb(a, p) - cheb(b, p))[0], path = null;
     if (!tgt) { for (const f of foes) { const ph = approachPath(p, f); if (ph && (!path || ph.len < path.len)) { path = ph; tgt = f; } } }
@@ -3553,39 +3573,45 @@ const Dungeon = (() => {
     p.moves.forEach((m, i) => {
       if (m.pp <= 0 || moveOff(p, m.id) || selfKOBlocked(p, m.id) || repeatBlocked(p, m.id, D.turn)) return;
       const mv = liveMove(p, m.id), rule = MOVE_RULES[m.id] || {};
-      if (opts?.skipSleep) {
-        // Check every hit, including collateral behind the intended target.
-        // Leave moves with a forced future target to manual play.
-        if (rule.delay || rule.charge || rule.rampage || (p.tauntT && mv.c === 1)) return;
+      if (filters) {
+        if (p.tauntT && mv.c === 1) return;
         const hits = movePath(p, mv, rule, dir).targets;
-        if (!hits.includes(tgt) || hits.some(t => t.status === 'slp')) return;
+        if (!hits.includes(tgt)) return;
+        const sleeper = rules.avoidSleep.enabled && risksSleeper(p, mv, rule, dir);
+        const forced = rules.avoidForced.enabled && (rule.delay || rule.charge || rule.rampage);
+        if (sleeper) filters.add('avoidSleep');
+        if (forced) filters.add('avoidForced');
+        if (sleeper || forced) return;
       }
       cands.push({ slot: i, mv, s: moveScore(p, tgt, mv) * (mv.r === 'r' ? 1.1 : 1) * (rule.pierce && alignedT ? pierceN(p, dir) : 1) });
     });
     if (dist === 1 && diagOK(p.x, p.y, Math.sign(dx), Math.sign(dy))) {
       const best = cands.filter(c => c.slot < 0 || c.mv.r !== 's').sort((a, b) => b.s - a.s)[0];
-      p.dir = dir;
-      act(best.slot < 0 ? { t: 'attack' } : { t: 'skill', slot: best.slot, autoFace: false });
-      return;
+      if (best.slot >= 0) return skill(best, dir);
+      if (filters && rules.avoidSleep.enabled && risksSleeper(p, NORMAL_ATTACK, {}, dir)) {
+        filters.add('avoidSleep');
+        return;
+      }
+      return { face: dir, action: { t: 'attack' } };
     }
     // 선공기 (v0.102 보강): 2칸 앞이면 다가가지 않고 바로, 벽 모서리 너머 바로 옆 대각선도
     if (dist <= 2 && reachHit(p, tgt)) {
       const rs = new Set(reachSlots(p)), best = cands.filter(c => c.slot >= 0 && rs.has(c.slot)).sort((a, b) => b.s - a.s)[0];
-      if (best && best.s > 0) { p.dir = dir; act({ t: 'skill', slot: best.slot, autoFace: false }); return; }
+      if (best && best.s > 0) return skill(best, dir);
     }
     const aligned = dx === 0 || dy === 0 || Math.abs(dx) === Math.abs(dy);
     if (aligned && dist <= PROJ_RANGE && lineClear(p, dir, dist)) {
       const best = cands.filter(c => c.slot >= 0 && c.mv.r === 'p').sort((a, b) => b.s - a.s)[0];
-      if (best && best.s > 0) { p.dir = dir; act({ t: 'skill', slot: best.slot, autoFace: false }); return; }
+      if (best && best.s > 0) return skill(best, dir);
     }
     if (dist <= 3 && los(p.x, p.y, tgt.x, tgt.y)) {
       const best = cands.filter(c => c.slot >= 0 && c.mv.r === 'r').sort((a, b) => b.s - a.s)[0];
-      if (best && best.s > cands[0].s) { act({ t: 'skill', slot: best.slot, autoFace: false }); return; }
+      if (best && best.s > cands[0].s) return skill(best);
     }
     const go = path || approachPath(p, tgt);   // 닿는 기술이 마땅치 않으면 걸어서 다가간다
-    if (go) { act({ t: 'move', dir: dirIndex(go.fx - p.x, go.fy - p.y) }); return; }
+    if (go) return { action: { t: 'move', dir: dirIndex(go.fx - p.x, go.fy - p.y) } };
     const any = cands.filter(c => c.slot >= 0 && c.s > 0 && ((c.mv.r === 'p' && aligned && dist <= PROJ_RANGE && lineClear(p, dir, dist)) || (c.mv.r === 'r' && dist <= 3 && los(p.x, p.y, tgt.x, tgt.y)))).sort((a, b) => b.s - a.s)[0];
-    if (any) { if (any.mv.r === 'p') p.dir = dir; act({ t: 'skill', slot: any.slot, autoFace: false }); }   // 걸어갈 수 없으면 닿는 기술이라도
+    if (any) return skill(any, any.mv.r === 'p' ? dir : undefined);   // 걸어갈 수 없으면 닿는 기술이라도
   }
 
   // ───────────────────────── 렌더링 ─────────────────────────
@@ -3658,6 +3684,7 @@ const Dungeon = (() => {
   function logicTick() {
     if (!D || busy() || UI.isOpen()) return;
     if (D.prompts.length) D.prompts.shift()();
+    else if (agentBlocked()) return;
     else if (D.auto) autoTick();
     else if (pendingKey) { const k = pendingKey; pendingKey = null; handleKey(k); }
     else if (heldMove.size && !turnHeld.size && !moveTimer && performance.now() - moveHeldAt >= HOLD_WALK_MS) { const d = heldDir(); if (d != null) handleKey({ dir: d }); }   // 방향 키를 누르고 있으면 걷기가 끝나는 대로 다음 칸 (OS 키 반복을 기다리지 않는다)
@@ -3984,6 +4011,7 @@ const Dungeon = (() => {
   function onKeyDown(e) {
     if (!D) return;
     if (agentMode() && (e.code === 'Tab' || e.ctrlKey || e.metaKey || e.altKey)) return;
+    if (agentBlocked()) return;
     if (agentMode() && e.target?.closest?.('#agent-panel') && ['Enter', 'NumpadEnter', 'Space'].includes(e.code)) return;
     // 키로 연 창은 같은 키를 다시 누르면 닫는다 (v1.10). 그 창에서 더 연 창(가방의 아이템 메뉴 등)도 함께
     if (winKey && winKey.m && !winKey.m.el.isConnected) winKey = null;   // 그 키로 연 창이 이미 닫혔다 (Esc·✕ 등)
@@ -4034,7 +4062,7 @@ const Dungeon = (() => {
   const WIN_KEY_ACTS = new Set(['bag', 'party', 'missions', 'status', 'log', 'help', 'menu', 'dginfo', 'quick']);
   let winKey = null;
   function handleKey(k) {
-    if (!D || D.dead) return false;
+    if (!D || D.dead || agentBlocked()) return false;
     const a = k.dir != null ? null : keyAct(k.code);
     if (WIN_KEY_ACTS.has(a)) {   // m: 그 키로 열린 창 (열리고 나서 적어 둔다)
       const w = winKey = { a, before: UI.top() };
@@ -4687,7 +4715,7 @@ const Dungeon = (() => {
         if (v && (prevDir !== dir || now0 > uiRepeat)) { uiKey(v); uiRepeat = now0 + (prevDir !== dir ? 380 : 140); }
         if (hit(GP.A)) uiKey('Enter'); else if (hit(GP.B)) uiKey('Escape');
         aAt = 0;
-      } else if (D && !D.dead) {
+      } else if (D && !D.dead && !agentBlocked()) {
         if (bigMap) { if (hit(GP.B) || hit(GP.A) || GP_EXTRA.some(([k]) => ex[k] === 'map' && hit(exIdx[k]))) toggleMap(false); }
         else {
           const btns = vpSet().btns;
@@ -4798,7 +4826,17 @@ const Dungeon = (() => {
   let agentAuto = null;
   let agentSeq = 0;
   const agentId = c => { if (!agentIds.has(c)) agentIds.set(c, ++agentSeq); return agentIds.get(c); };
-  const agentIdle = () => !!(D && run && !D.dead && !busy() && !UI.isOpen() && !D.prompts.length && !D.auto);
+  // Page-local preferences. No settings or pending input go into the save.
+  let rules = null, draft = null, rulePopup = null, alertSeq = 0;
+  const acknowledged = new Set();
+  function resetAlerts() {
+    rules ??= AgentCore.defaultRules();
+    draft = rulePopup = null;
+    acknowledged.clear();
+  }
+  const deferAlert = () => UI.isOpen() || D.prompts.length > 0;
+  const agentBlocked = () => !!(draft || (rulePopup && !deferAlert()));
+  const agentIdle = () => !!(D && run && !agentBlocked() && !D.dead && !busy() && !UI.isOpen() && !D.prompts.length && !D.auto);
   const visibleAt = (x, y) => D.visible[idx(x, y)] === 1 ? creatureAt(x, y) : null;
   function agentTargets(p, mv, id) {
     const hits = new Map();
@@ -4832,16 +4870,145 @@ const Dungeon = (() => {
       effects: timedEffects(c).map(([, n, t]) => ({ name: n, turns: t })),
     };
   }
-  // 안전 멈춤에 쓰는 가벼운 자료 (자동 행동 중 매 턴 본다)
+  function clearAgentInput() {
+    pendingKey = null;
+    heldMove.clear();
+    turnHeld.clear();
+    clearTimeout(moveTimer);
+    moveTimer = null;
+    stopAuto();
+  }
+  function risksSleeper(p, move, rule, dir) {
+    const risk = d => movePath(p, move, rule, d).targets.some(m => m.status === 'slp');
+    return p.status === 'cnf' || dir == null ? DIRS.some((_, d) => risk(d)) : risk(dir);
+  }
+  function combatOptions() {
+    const enemies = engageable();
+    const foes = rules.avoidSleep.enabled ? enemies.filter(f => f.status !== 'slp') : enemies;
+    const filters = new Set();
+    if (enemies.length && !foes.length) filters.add('avoidSleep');
+    const plan = foes.length ? planFight(foes, filters) : null;
+    return { target: !!foes.length, filters: plan ? [] : [...filters], noPlan: !plan, plan };
+  }
+  function checkAuto(kind, running = false, cur = agentSafety(), combat = combatOptions()) {
+    const { target, filters, noPlan, plan } = combat;
+    let step;
+    if (kind === 'explore' && !target && rules.sleeper.enabled && cur.foes.some(f => f.sleeping && f.dist === rules.sleeper.value + 1))
+      step = autoStep({ ...D.auto, kind }, P(), true);
+    const p = P();
+    let unsafeHit = false;
+    if (rules.avoidSleep.enabled) {
+      const forced = p.charging || p.rampage;
+      if (forced) {
+        // A forced release can turn toward another target, even on Rest.
+        const id = forced.id ?? p.moves[forced.slot]?.id;
+        const mv = liveMove(p, id);
+        unsafeHit = mv && risksSleeper(p, mv, MOVE_RULES[id] || {});
+      } else if (!Game.save.settings.noBumpAttack && kind !== 'rest') {
+        const walking = kind === 'travel' || (kind === 'explore' && !target);
+        const move = plan?.action.t === 'move';
+        if (p.status === 'cnf' && (walking || move)) unsafeHit = risksSleeper(p, NORMAL_ATTACK, {});
+        else if (!walking && move) unsafeHit = risksSleeper(p, NORMAL_ATTACK, {}, plan.action.dir);
+        else if (walking && cur.foes.some(f => f.sleeping && f.dist === 1)) {
+          const command = kind === 'explore' ? { ...D.auto, kind } : running ? D.auto : { kind, ...D.stairs };
+          const next = step || autoStep({ ...command }, p, true);
+          unsafeHit = next && cur.foes.some(f => f.sleeping && f.x === next.fx && f.y === next.fy);
+        }
+      }
+    }
+    const result = AgentCore.autoDecision(rules, cur, kind, {
+      target, filters, noPlan, step, active: acknowledged, unsafeHit, fightLimit: AUTO_STOP_HP,
+    });
+    // A running exploration stops on contact. Only a fresh command can fight.
+    if (running && result.switching && !result.why) result.why = L('적이 나타났다!', 'An enemy appeared!');
+    result.pause = newPopup(result.hits);
+    return { ...result, plan };
+  }
+  const newPopup = hits => hits.some(h => h.response === 'popup' && !acknowledged.has(h.key));
+  function ruleStop({ why, hits }) {
+    if (!why) return false;
+    stopAuto();
+    log(L(`자동 멈춤: ${why}`, `Auto stopped: ${why}`), now());
+    if (newPopup(hits)) {
+      clearAgentInput();
+      rulePopup = { token: ++alertSeq, hits, why };
+    }
+    return true;
+  }
+  function settleRules(base, kind) {
+    const cur = agentSafety();
+    const hits = AgentCore.matches(rules, cur, { base, kind, active: acknowledged });
+    if (acknowledged.size) {
+      const live = AgentCore.matches(rules, cur, { active: acknowledged });
+      // Command-only conditions can persist while the player acts manually.
+      if ([...acknowledged].some(k => /^(exploreFight|avoidSleep|avoidForced|sleeper)\//.test(k))) {
+        const combat = combatOptions();
+        for (const command of ['fight', 'explore', 'travel']) live.push(...checkAuto(command, false, cur, combat).hits);
+      }
+      for (const key of acknowledged) if (!live.some(h => h.key === key)) acknowledged.delete(key);
+    }
+    if (hits.length && (kind || newPopup(hits))) ruleStop({ hits, why: AgentCore.reasons(hits) });
+  }
+  function automationState() {
+    const deferred = deferAlert();
+    const decisions = {};
+    if (agentIdle()) {
+      const cur = agentSafety(), combat = combatOptions();
+      for (const kind of ['fight', 'explore', 'travel', 'rest']) {
+        const { why, pause, switching } = checkAuto(kind, false, cur, combat);
+        decisions[kind] = { why, pause, switching };
+      }
+    }
+    return {
+      rules: structuredClone(rules), draft: draft && structuredClone(draft), definitions: AgentCore.describeRules(),
+      popup: !D.dead && rulePopup ? structuredClone(rulePopup) : null, deferred, decisions,
+      canEdit: !D.dead && !rulePopup && !draft && !deferred && (!!D.auto || !busy()),
+    };
+  }
+  function ruleAction(a) {
+    const invalid = { ok: false, why: L('지금 할 수 없는 규칙 조작', 'Rule action unavailable') };
+    if (!D || D.dead || !agentMode() || deferAlert()) return invalid;
+    if (rulePopup) {
+      if (a.t !== 'acknowledge' || a.token !== rulePopup.token) return invalid;
+      for (const hit of rulePopup.hits) if (hit.response === 'popup') acknowledged.add(hit.key);
+      rulePopup = null;
+    } else if (a.t === 'reviewRules' && agentIdle() && ['explore', 'fight', 'rest', 'travel'].includes(a.kind)) {
+      if (a.kind === 'travel' && (D.stairsHidden || !D.explored[idx(D.stairs.x, D.stairs.y)] || cheb(P(), D.stairs) === 0)) return invalid;
+      const decision = checkAuto(a.kind);
+      if (!decision.pause) return invalid;
+      ruleStop(decision);
+    } else if (a.t === 'rules' && !draft && (D.auto || !busy())) {
+      clearAgentInput();
+      draft = structuredClone(rules);
+    } else if (draft) {
+      if (a.t === 'resetRules') draft = AgentCore.defaultRules();
+      else if (a.t === 'cancelRules') draft = null;
+      else if (a.t === 'editRules' || a.t === 'applyRules') {
+        const next = AgentCore.editRules(draft, a.t === 'applyRules' && a.changes === undefined ? {} : a.changes);
+        if (!next) return { ok: false, why: L('잘못된 규칙 값', 'Invalid rule settings') };
+        if (a.t === 'editRules') draft = next;
+        else {
+          for (const key of acknowledged) {
+            const id = key.split('/')[0];
+            if (JSON.stringify(rules[id]) !== JSON.stringify(next[id])) acknowledged.delete(key);
+          }
+          rules = next;
+          draft = null;
+        }
+      } else return invalid;
+    } else return invalid;
+    return { ok: true, draft: draft && structuredClone(draft) };
+  }
   function agentSafety() {
     if (!D || !run) return null;
     const p = P();
     return {
-      hp: p.hp, maxhp: p.maxhp, belly: p.belly, forced: !!(p.charging || p.rampage), status: p.status || null, effects: timedEffects(p).map(e => e[1]),
+      hp: p.hp, maxhp: p.maxhp, belly: p.belly, forced: !!(p.charging || p.rampage),
+      forcedName: p.charging ? L('모으기 중', 'Charging') : p.rampage ? L('난동 중', 'Rampaging') : null, status: p.status || null, effects: timedEffects(p).map(e => e[1]),
       foes: D.mons.filter(m => hostileTo(p, m) && seen(m) && m.hp > 0).map(m => ({ id: agentId(m), name: creatureName(m), x: m.x, y: m.y, dx: m.x - p.x, dy: m.y - p.y, dist: cheb(m, p), sleeping: m.status === 'slp' })),
     };
   }
-  function agentSnapshot() {
+  function agentSnapshot(includeRules = true) {
     if (!D || !run) return null;
     const p = P(), wx = weatherRaw();
     // 시야 안 칸 (+1칸 둘레): u 모름 / w 벽 / f 보이는 바닥 / e 와 본 바닥 / l 웅덩이
@@ -4930,6 +5097,7 @@ const Dungeon = (() => {
         }
       }
     }
+    if (includeRules && agentMode()) snapshot.automation = automationState();
     return snapshot;
   }
   // 행동 하나: { ok, why } (ok면 턴을 썼거나 자동 행동·창이 시작됐다)
@@ -4937,6 +5105,7 @@ const Dungeon = (() => {
     if (!agentMode() || !a || typeof a.t !== 'string') return { ok: false, why: L('잘못된 입력', 'Invalid input') };
     if (!D || !run) return { ok: false, why: L('던전 밖이다', 'Not in a dungeon') };
     if (D.dead) return { ok: false, why: L('쓰러졌다', 'Fainted') };
+    if (agentBlocked()) return { ok: false, why: rulePopup?.why || L('규칙 편집 중', 'Editing rules') };
     if (a.t === 'stop') { if (!D.auto) return { ok: false, why: L('자동 행동 중이 아니다', 'No auto action running') }; stopAuto(L('자동 행동을 멈췄다.', 'Stopped the auto action.')); return { ok: true }; }
     if (UI.isOpen()) return { ok: false, why: L('창이 열려 있다 (창의 선택지를 먼저 고른다)', 'A window is open (pick one of its choices first)') };
     if (D.auto) return { ok: false, why: L(`자동 행동(${AgentCore.autoName(D.auto.kind)}) 중이다 (멈추기를 먼저)`, `Auto action (${D.auto.kind}) running (stop it first)`) };
@@ -4952,7 +5121,11 @@ const Dungeon = (() => {
     // The panel groups duplicates, but an explicit native slot is still a valid target.
     const option = AgentCore.actions(snap, { groupItems: false }).find(({act}) => act.t === a.t && act.slot === a.slot && act.move === a.move &&
       (!['move', 'face'].includes(a.t) || act.dir === a.dir));
-    if (option?.disabled) return invalid(option.why);
+    if (option?.disabled) {
+      const kind = a.t === 'stairs' ? 'travel' : a.t;
+      if (snap.automation.decisions[kind]?.pause && (kind !== 'travel' || snap.stairs?.x != null)) ruleStop(checkAuto(kind));
+      return invalid(option.why);
+    }
     if (!option && !['throw', 'attack'].includes(a.t)) return invalid(L('지금 할 수 없는 행동', 'Action unavailable now'));
     const turn = D.turn;
     const autoResult = () => D.auto || D.turn !== turn || UI.isOpen() ? { ok: true, noTurn: UI.isOpen() && D.turn === turn } : invalid(L('안전하게 할 수 있는 자동 행동이 없다', 'No safe auto action available'));
@@ -4977,9 +5150,9 @@ const Dungeon = (() => {
     return { ok: false, why: L('모르는 행동이다', 'Unknown action') };
   }
   const agent = {
-    snapshot: agentSnapshot, safety: agentSafety, perform: agentPerform, idle: agentIdle,
+    snapshot: agentSnapshot, safety: agentSafety, perform: agentPerform, idle: agentIdle, ruleAction,
     setTurnHook: fn => { turnHook = fn || null; },
-    setLogHook: fn => { logHook = fn || null; }, setAutoGuard: fn => { autoGuard = fn || null; },
+    setLogHook: fn => { logHook = fn || null; },
   };
 
   function enter(r) {
@@ -4994,6 +5167,7 @@ const Dungeon = (() => {
     if (!logicTimer) logicTimer = setInterval(logicTick, 16);
   }
   function leave() {
+    if (agentMode()) resetAlerts();
     Progress.unseed();
     toggleMap(false);
     D = null; run = null; CUR_WEATHER = null; CUR_TERRAIN = null; document.getElementById('dungeon-screen')?.classList.remove('danger'); faceTemp = null; faceShown = '';

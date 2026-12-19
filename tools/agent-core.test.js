@@ -362,3 +362,80 @@ test('English labels, readiness and warnings retain the same action keys and tar
   assert.equal(keys(en), keys(A));
   assert.match(en.actions(s).find(a => a.act.t === 'throw').label, /Throw: .*E1 \(east\)/);
 });
+
+test('automation edits validate every field atomically and never alter defaults', () => {
+  const rules = A.defaultRules();
+  const edited = A.editRules(rules, { hp: { value: 25, actions: { travel: false } }, belly: { response: 'popup' } });
+  assert.deepEqual(edited.hp.actions, { fight: true, explore: true, travel: false, rest: true });
+  assert.equal(edited.belly.response, 'popup');
+  for (const patch of [null, [], { unknown: {} }, JSON.parse('{"__proto__":{}}'),
+    { hp: { actions: { wait: true } } }, { hp: { actions: { fight: 1 } } }, { status: { value: 0 } },
+    { sleeper: { value: 0 } }, { hp: { value: 101 } }, { belly: { value: -1 } },
+    { hp: { value: 0.5 } }, { hp: { value: '40' } }, { hp: { enabled: 'false' } },
+    { hp: { value: 10 }, status: { response: 'ignore' } }]) assert.equal(A.editRules(rules, patch), null);
+  assert.deepEqual(rules, A.defaultRules());
+  assert.deepEqual(A.describeRules().map(r => r.id), Object.keys(rules));
+});
+
+test('HP switches use the actual command and preserve strict native combat cutoff', () => {
+  const rules = A.defaultRules(), enemy = { id: 1 };
+  const allowed = (hp, kind, foes = []) => !A.autoDecision(rules, safe({ hp, maxhp: 100, foes }), kind).why;
+  for (const hp of [29, 30, 31, 39, 40, 41]) {
+    assert.equal(allowed(hp, 'fight', [enemy]), hp > 40);
+    assert.equal(allowed(hp, 'explore', [enemy]), hp > 40);
+  }
+  rules.hp.actions.fight = false;
+  for (const hp of [29, 30, 31, 39, 40, 41]) {
+    assert.equal(allowed(hp, 'fight', [enemy]), hp >= 30);
+    assert.equal(allowed(hp, 'explore', [enemy]), hp >= 30);
+    assert.equal(allowed(hp, 'explore'), hp > 40);
+  }
+  rules.hp.actions.rest = false;
+  assert.equal(allowed(4, 'rest'), true);
+  assert.equal(allowed(4, 'rest', [{ sleeping: true }]), false);
+  assert.equal(allowed(3, 'travel'), false);
+  rules.hp.actions.travel = false;
+  assert.equal(allowed(3, 'travel'), true);
+  rules.exploreFight.enabled = true;
+  assert.equal(allowed(70, 'fight', [enemy]), true);
+  assert.equal(allowed(70, 'explore', [enemy]), false);
+});
+
+test('nearby sleepers use Chebyshev distance and the proposed exploration tile', () => {
+  const rules = A.defaultRules();
+  const cur = safe({ foes: [{ id: 3, x: 6, y: 6, dist: 3, sleeping: true }] });
+  const ids = step => A.matches(rules, cur, { step }).map(h => h.id);
+  assert.deepEqual(ids({ fx: 4, fy: 4 }), ['sleeper']);
+  assert.deepEqual(ids({ fx: 3, fy: 4 }), []);
+  rules.sleeper.value = 1;
+  assert.deepEqual(ids({ fx: 4, fy: 4 }), []);
+  rules.sleeper.enabled = false;
+  assert.deepEqual(ids({ fx: 5, fy: 5 }), []);
+  assert.equal(rules.avoidSleep.enabled, true);
+});
+
+test('events combine with persistent rules, retain identities and clear independently', () => {
+  const rules = A.defaultRules();
+  rules.belly.value = 15;
+  rules.enemy.response = 'popup';
+  const base = safe({ effects: ['도발'], belly: 15.1 });
+  const cur = safe({ effects: ['도발', '하품'], belly: 15, status: 'cnf', forced: true, foes: [{ id: 8 }] });
+  const hits = A.matches(rules, cur, { base });
+  assert.deepEqual(hits.map(h => h.id), ['status', 'forced', 'enemy', 'effect', 'belly']);
+  assert.match(hits[0].why, /혼란/);
+  assert.equal(hits[2].response, 'popup');
+  const active = new Set(hits.map(h => h.key));
+  assert.deepEqual(A.matches(rules, safe(), { active }), []);
+  rules.status.enabled = false;
+  const next = safe({ ...cur, foes: [{ id: 8 }, { id: 9 }] });
+  const fresh = A.matches(rules, next, { base: cur, active }).filter(h => !active.has(h.key));
+  assert.deepEqual(fresh.map(h => h.key), ['enemy/9']);
+  assert.deepEqual(A.matches(rules, next, { base: next }).map(h => h.id), ['forced']);
+});
+
+test('only the acknowledgment for the visible alert is offered', () => {
+  const s = snap({ idle: false, automation: { popup: { token: 7 } } });
+  assert.deepEqual(A.stateJson(s).actions.map(a => a.act), [{ t: 'acknowledge', token: 7 }]);
+  s.automation.deferred = true;
+  assert.deepEqual(A.stateJson(s).actions, []);
+});
