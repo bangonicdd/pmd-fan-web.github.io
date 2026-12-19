@@ -137,7 +137,7 @@ const AgentCore = (() => {
     if (npcs.length) add(`${tr('말 걸 상대', 'NPCs')}: ${npcs.map(m => `${m.name}${m.rescue ? tr(' (구조 대상)', ' (rescue target)') : m.shop ? tr(' (상점)', ' (shop)') : ''} (${m.x},${m.y}) ${distance(m)}`).join(' · ')}`);
     add(s.items.length ? `${tr('도구', 'Items')}: ${s.items.slice().sort((a, b) => a.dist - b.dist).map(i => `${i.money ? `₽${i.money}` : i.name}${i.n > 1 ? ` ×${i.n}` : ''}${i.price ? ` (${tr('상품', 'price')} ₽${i.price})` : ''} (${i.x},${i.y}) ${distance(i)}`).join(' · ')}` : tr('보이는 도구: 없음', 'No visible items'));
     if (s.traps.length) add(`${tr('아는 함정', 'Known traps')}: ${s.traps.map(t => `${t.name} (${t.x},${t.y}) ${distance(t)}`).join(' · ')}`);
-    if (s.foot) add(`${tr('발밑', 'Underfoot')}: ${s.foot.name}${s.foot.n > 1 ? ` ×${s.foot.n}` : ''}`);
+    if (s.foot) add(`${tr('발밑', 'Underfoot')}: ${s.foot.name}${s.foot.n > 1 ? ` ×${s.foot.n}` : ''}${s.foot.value != null ? ` (₽${s.foot.value})` : ''}${s.foot.desc ? ' · ' + s.foot.desc : ''}`);
     return out;
   }
 
@@ -232,6 +232,16 @@ const AgentCore = (() => {
     const footBlock = s.foot ? tr('발밑에 이미 도구가 있음', 'There is already an item here') : s.stairs && s.stairs.here ? tr('계단 위에는 내려놓을 수 없음', 'Cannot drop on stairs') : '';
     const bag = grouped ? groupItems(s.bag) : s.bag;
     const items = tr('도구', 'Items');
+    const foot = s.foot;
+    const underfoot = tr('발밑', 'Underfoot');
+    if (foot) {
+      const full = foot.fits === false || (foot.fits == null && s.bag.length >= s.bagMax);
+      add(underfoot, `${tr('줍기', 'Pick up')}: ${foot.name}`, { t: 'pick' }, full ? tr('가방이 가득 참', 'Bag full') : '');
+      const use = tr(`발밑의 ${foot.name} 사용`, `Use ${foot.name} underfoot`);
+      const asleep = me.status === 'slp' ? tr('잠들어 있음', 'Asleep') : '';
+      if (foot.use === 'ppOne') s.moves.forEach(m => add(underfoot, `${use} → ${m.name} PP ${m.pp}/${m.max}`, { t: 'useFoot', move: m.slot }, asleep));
+      else if (foot.use) add(underfoot, use, { t: 'useFoot' }, asleep);
+    }
     for (const b of bag) {
       const suffix = bag.some(other => other !== b && other.name === b.name && other.id !== b.id) ? ` [${b.id}]` : '';
       const nm = `${b.name}${suffix}${b.n > 1 ? ` ×${b.n}` : ''}`;
@@ -252,9 +262,14 @@ const AgentCore = (() => {
       for (const drop of b.drops || [b]) {
         const amount = b.slots > 1 ? tr(` 중 ${drop.n}개`, ` (drop ${drop.n})`) : '';
         add(items, `${tr('내려놓기', 'Drop')}: ${nm}${amount}`, { t: 'drop', slot: drop.slot }, footBlock);
+        if (foot) {
+          const give = b.name + suffix + (drop.n > 1 ? ` ×${drop.n}` : '');
+          const take = foot.name + (foot.n > 1 ? ` ×${foot.n}` : '');
+          add(underfoot, tr(`${give} 내려놓고 ${take} 줍기`, `Swap ${give} for ${take}`),
+            { t: 'swap', slot: drop.slot }, '', tr(`발밑의 ${take} 교환`, `Swap for ${take} underfoot`));
+        }
       }
     }
-    if (s.foot) add(items, `${tr('줍기', 'Pick up')}: ${s.foot.name}`, { t: 'pick' }, s.bag.length >= s.bagMax ? tr('가방이 가득 참', 'Bag full') : '');
     const info = tr('정보', 'Information');
     add(info, tr('조사', 'Look'), { t: 'look' });
     add(info, tr('임무', 'Missions'), { t: 'missions' });
@@ -292,6 +307,7 @@ const AgentCore = (() => {
     forced: { label: tr('모으기 또는 난동 중', 'Charging or rampaging') },
     sleeper: { label: tr('잠든 적과의 거리 이하 (대각선 포함, 탐색 다음 칸도 확인)', 'Sleeper within tiles (including diagonals and the next exploration step)'), min: 1, max: 99, value: 2 },
     exploreFight: { label: tr('자동 탐색이 전투로 전환될 때', 'Explore would start a fight'), actions: ['explore'] },
+    fullBag: { label: tr('가방이 가득 차서 못 주운 도구 · 최소 가격 (₽)', 'Bag full on pickup · minimum price (₽)'), min: 0, max: 999999, value: 0, actions: ['explore', 'travel'] },
     enemy: { label: tr('새로 보이는 적', 'Enemy enters sight') },
     effect: { label: tr('새 시간제 효과', 'New timed effect') },
     belly: { label: tr('배고픔이 기준 이하로 떨어질 때', 'Belly drops to or below'), min: 0, max: 100, value: 10 },
@@ -302,12 +318,13 @@ const AgentCore = (() => {
     return Object.fromEntries(Object.entries(ruleInfo).map(([id, info]) => {
       const rule = { enabled: id !== 'exploreFight', response: 'stop' };
       if (info.value != null) rule.value = info.value;
-      if (id === 'hp') rule.actions = Object.fromEntries(automatic.map(k => [k, true]));
+      if (id === 'hp' || id === 'fullBag') rule.actions = Object.fromEntries((info.actions || automatic).map(k => [k, true]));
+      if (id === 'fullBag') Object.assign(rule, { swapIds: [], keepOne: true });
       return [id, rule];
     }));
   }
   const record = x => x && typeof x === 'object' && !Array.isArray(x);
-  function editRules(current, changes) {
+  function editRules(current, changes, catalog = {}) {
     if (!record(changes)) return null;
     const next = structuredClone(current);
     for (const [id, patch] of Object.entries(changes)) {
@@ -318,12 +335,17 @@ const AgentCore = (() => {
         if (key === 'actions') {
           if (!record(value)) return null;
           for (const [kind, on] of Object.entries(value)) {
-            if (!automatic.includes(kind) || typeof on !== 'boolean') return null;
+            if (!Object.hasOwn(rule.actions, kind) || typeof on !== 'boolean') return null;
             rule.actions[kind] = on;
           }
           continue;
         }
-        if (key === 'enabled' && typeof value !== 'boolean') return null;
+        if (key === 'swapIds') {
+          if (!Array.isArray(value) || !value.every(id => typeof id === 'string' && id !== 'quest' && Object.hasOwn(catalog, id))) return null;
+          rule.swapIds = [...new Set(value)];
+          continue;
+        }
+        if ((key === 'enabled' || key === 'keepOne') && typeof value !== 'boolean') return null;
         if (key === 'response' && !['stop', 'popup'].includes(value)) return null;
         if (key === 'value' && (!Number.isInteger(value) || value < info.min || value > info.max)) return null;
         rule[key] = value;
@@ -335,6 +357,21 @@ const AgentCore = (() => {
     return Object.entries(ruleInfo).map(([id, info]) => ({
       id, label: info.label, min: info.min, max: info.max, actions: [...(info.actions || automatic)],
     }));
+  }
+
+  // Compare catalog entries consistently, including dungeon-only goods.
+  const itemValue = item => Math.max(item.price || 0, item.dgPrice || 0);
+  function swapSlot(rule, incoming, bag, catalog) {
+    if (!rule.swapIds.length || !rule.enabled) return -1;
+    let best = -1, limit = itemValue(catalog[incoming.id]);
+    if (limit < rule.value || (incoming.n > 1 && !catalog[incoming.id].stack)) return -1;
+    bag.forEach(({ id, n }, slot) => {
+      if (!rule.swapIds.includes(id) || n > 1 || id === incoming.id) return;
+      if (rule.keepOne && !bag.some((other, i) => i !== slot && other.id === id)) return;
+      const value = itemValue(catalog[id]);
+      if (value < limit) { best = slot; limit = value; }
+    });
+    return best;
   }
 
   // A key identifies a continuing condition, independent of its changing text.
@@ -486,7 +523,7 @@ const AgentCore = (() => {
     return { ...s, actions: (acts || actions(s)).filter(a => !a.disabled).map(a => ({ label: a.label, act: a.act })) };
   }
 
-  return { accountText, autoName, groupItems, itemHint, DIR_NAMES, DIR_ARROWS, defaultRules, describeRules, editRules, matches, reasons, autoDecision, dirName, relText, statusLines, mapLines, stairsLine, nearbyLines, monLine, actions, safetyStop, autoBlock, bundleTitle, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
+  return { accountText, autoName, groupItems, itemHint, itemValue, swapSlot, DIR_NAMES, DIR_ARROWS, defaultRules, describeRules, editRules, matches, reasons, autoDecision, dirName, relText, statusLines, mapLines, stairsLine, nearbyLines, monLine, actions, safetyStop, autoBlock, bundleTitle, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = AgentCore;

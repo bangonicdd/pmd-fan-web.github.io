@@ -2229,7 +2229,7 @@ const Dungeon = (() => {
     if (e.item || e.boss) return;
     const it = itemAt(e.x, e.y);
     if (!it || it.money || it.id === 'quest' || it.price || !ITEMS[it.id]) return;
-    if (it.n > 1) it.n--; else D.items = D.items.filter(i => i !== it);
+    if (it.n > 1) it.n--; else removeFloorItem(it);
     e.item = it.id;
     if (seen(e)) log(L(`${jo(nm(e), '은')} ${jo(ITEMS[it.id].n, '을')} 주웠다!`, `${nm(e)} picked up ${ITEMS[it.id].n}!`), T.moveEnd || T.base);
   }
@@ -2276,6 +2276,7 @@ const Dungeon = (() => {
     const kind = immediateFight ? 'fight' : D.auto?.kind;
     const floor = D, base = agentSafety(), automatic = !!D.auto;
     const finish = turnHook(agentSnapshot(false), action);
+    missedPickup = null;
     const result = resolveAction(action);
     if (result && D && run) {
       if (!automatic) agentAuto = null;
@@ -2679,12 +2680,21 @@ const Dungeon = (() => {
     });
   }
 
+  function removeFloorItem(it) {
+    D.items = D.items.filter(i => i !== it);
+    if (agentMode()) {
+      // A later drop on this tile is a different pickup opportunity.
+      D.ignore.delete(idx(it.x, it.y));
+      D.fullSkip?.delete(idx(it.x, it.y));
+    }
+  }
+
   function onStep(depth = 0) {
     const p = P();
     const it = itemAt(p.x, p.y);
     if (it && it.price) {
       if (!D.auto) D.prompts.push(() => shopBuyPrompt(it));
-    } else if (it) {
+    } else if (it && !(D.auto?.agent && !it.money && it.id !== 'quest' && D.ignore.has(idx(p.x, p.y)))) {
       if (it.money) {
         if (heldOf(p).moneyMul) it.money = Math.floor(it.money * heldOf(p).moneyMul);
         Game.save.money += it.money; run.money += it.money;
@@ -2697,11 +2707,14 @@ const Dungeon = (() => {
         missionDone(it.mission, L('의뢰품을 찾았다!', 'Found the requested item!'));
       } else if (addToBag(it.id, it.n)) {
         Sound.play('pickup', T.base + 60);
-        D.items = D.items.filter(i => i !== it);
+        removeFloorItem(it);
         log(L(`${jo(ITEMS[it.id].n, '을')} 주웠다.`, `Picked up ${ITEMS[it.id].n}.`) + (it.n > 1 ? ` (${it.n})` : ''), T.base + 60);
-      } else if (!(D.fullSkip = D.fullSkip || new Set()).has(idx(p.x, p.y))) {
-        D.fullSkip.add(idx(p.x, p.y));   // 가방이 가득 차서 못 주운 곳: 가방에 자리가 나면 자동 탐색이 다시 주우러 간다
-        log(L(`가방이 가득 차서 ${jo(ITEMS[it.id].n, '을')} 주울 수 없다.`, `The bag is full, so you can't pick up ${ITEMS[it.id].n}.`), T.base + 60);
+      } else {
+        if (agentMode() && !D.ignore.has(idx(p.x, p.y))) missedPickup = it;
+        if (!(D.fullSkip ??= new Set()).has(idx(p.x, p.y))) {
+          D.fullSkip.add(idx(p.x, p.y));
+          log(L(`가방이 가득 차서 ${jo(ITEMS[it.id].n, '을')} 주울 수 없다.`, `The bag is full, so you can't pick up ${ITEMS[it.id].n}.`), T.base + 60);
+        }
       }
     }
     const tr = trapAt(p.x, p.y);
@@ -3223,21 +3236,21 @@ const Dungeon = (() => {
     const I = ITEMS[it.id];
     if (mode === 'pick') {
       if (!addToBag(it.id, it.n)) { log(L('가방이 가득 찼다.', 'The bag is full.'), now()); return false; }
-      D.items = D.items.filter(i => i !== it);
+      removeFloorItem(it);
       Sound.play('pickup', T.base); log(L(`${jo(I.n, '을')} 주웠다.`, `Picked up ${I.n}.`) + (it.n > 1 ? ` (${it.n})` : ''), T.base);
       return true;
     }
     if (mode === 'swap') {
       const b = run.bag[slot]; if (!b) return false;
       run.bag.splice(slot, 1);
-      D.items = D.items.filter(i => i !== it);
+      removeFloorItem(it);
       addToBag(it.id, it.n);
       D.items.push({ x: p.x, y: p.y, id: b.id, n: b.n }); D.ignore.add(idx(p.x, p.y));
       log(L(`${jo(ITEMS[b.id].n, '을')} 내려놓고 ${jo(I.n, '을')} 주웠다.`, `Put down ${ITEMS[b.id].n} and picked up ${I.n}.`), T.base);
       return true;
     }
     if (mode === 'throw') {
-      if (it.n > 1) it.n--; else D.items = D.items.filter(i => i !== it);
+      if (it.n > 1) it.n--; else removeFloorItem(it);
       throwItem(p, it.id, p.dir);
       return true;
     }
@@ -3248,7 +3261,7 @@ const Dungeon = (() => {
       const ok = mode === 'use' ? useItem(run.bag.length - 1, 'use', slot) : useItem(run.bag.length - 1, mode, slot, ally);
       const k = run.bag.indexOf(one); if (k >= 0) run.bag.splice(k, 1);
       if (!ok) return false;
-      if (it.n > 1) it.n--; else D.items = D.items.filter(i => i !== it);
+      if (it.n > 1) it.n--; else removeFloorItem(it);
       return true;
     }
     return false;
@@ -3467,6 +3480,17 @@ const Dungeon = (() => {
       if (!a.agent && p.belly <= 0) { stopAuto(); return; }
       act({ t: 'wait' }); return;
     }
+    // A swap is a separate native turn. Recheck the floor and inventory after
+    // the usual safety checks, without carrying a slot across input boundaries.
+    if (a.agent && a.swap) {
+      const it = a.swap;
+      delete a.swap;
+      const slot = it === footItem() && !bagFits(it.id) && !hostilesVisible().length
+        ? AgentCore.swapSlot(rules.fullBag, it, run.bag, ITEMS) : -1;
+      if (slot < 0 || !act({ t: 'foot', mode: 'swap', slot }) || footItem() === it)
+        stopAuto(L('자동 교환을 완료하지 못했다. 발밑을 확인하세요.', 'Auto-swap incomplete. Check underfoot.'));
+      return;
+    }
     const step = autoStep(a, p);
     if (!step) return;
     const r = act({ t: 'move', dir: dirIndex(step.fx - p.x, step.fy - p.y) });
@@ -3514,6 +3538,8 @@ const Dungeon = (() => {
       const wantItem = (x, y) => {
         const it = itemAt(x, y), k = idx(x, y);
         if (!it || it.price || !D.explored[k] || D.ignore.has(k)) return false;
+        if ((a.agent || preview) && rules.fullBag.enabled && rules.fullBag.actions.explore && !it.money && it.id !== 'quest' && !bagFits(it.id))
+          return !reviewedPickups.has(it) && AgentCore.itemValue(ITEMS[it.id]) >= rules.fullBag.value;
         return !(D.fullSkip && D.fullSkip.has(k)) || it.money || it.id === 'quest' || bagFits(it.id);
       };
       // 가까운(AUTO_ITEM_REACH걸음 안) 아이템은 안 가 본 곳보다 먼저 줍는다. 그보다 멀면 가까운 쪽부터
@@ -4853,9 +4879,12 @@ const Dungeon = (() => {
   const agentId = c => { if (!agentIds.has(c)) agentIds.set(c, ++agentSeq); return agentIds.get(c); };
   // Page-local preferences. No settings or pending input go into the save.
   let rules = null, draft = null, rulePopup = null, alertSeq = 0;
+  let missedPickup = null;
+  const reviewedPickups = new WeakSet();
   const acknowledged = new Set();
   function resetAlerts() {
     rules ??= AgentCore.defaultRules();
+    missedPickup = null;
     draft = rulePopup = null;
     acknowledged.clear();
   }
@@ -4977,9 +5006,28 @@ const Dungeon = (() => {
     }
     return true;
   }
+  function reviewPickup(kind, cur, hits) {
+    const it = missedPickup, rule = rules.fullBag;
+    if (!it || it !== footItem() || bagFits(it.id) || reviewedPickups.has(it) || !rule.enabled) return;
+    if (kind && !rule.actions[kind]) return;
+    if (!kind && (rule.response !== 'popup' || !Object.values(rule.actions).some(Boolean))) return;
+    const value = AgentCore.itemValue(ITEMS[it.id]);
+    if (value < rule.value) return;
+    reviewedPickups.add(it);
+    if (kind && D.auto?.agent && !hits.length && !deferAlert() && !cur.foes.length && !cur.forced && !cur.status &&
+        AgentCore.swapSlot(rule, it, run.bag, ITEMS) >= 0) {
+      D.auto.swap = it;
+      return;
+    }
+    const item = ITEMS[it.id].n + (it.n > 1 ? ` ×${it.n}` : '') + ` ₽${value} (${it.x},${it.y})`;
+    hits.push({ id: 'fullBag', key: 'fullBag/' + agentId(it), response: rule.response,
+      why: L(`가방이 가득 찼다. 발밑의 ${item} 교환, 빈칸을 만든 뒤 줍기, 또는 자동 행동을 다시 시작해 지나가기.`,
+        `Bag full. ${item} is underfoot. Swap, make room and pick up, or resume to pass.`) });
+  }
   function settleRules(base, kind) {
     const cur = agentSafety();
     const hits = AgentCore.matches(rules, cur, { base, kind, active: acknowledged });
+    reviewPickup(kind, cur, hits);
     if (acknowledged.size) {
       const live = AgentCore.matches(rules, cur, { active: acknowledged });
       // Command-only conditions can persist while the player acts manually.
@@ -5003,6 +5051,8 @@ const Dungeon = (() => {
     }
     return {
       rules: structuredClone(rules), draft: draft && structuredClone(draft), definitions: AgentCore.describeRules(),
+      ...(draft && { swapChoices: [...new Set([...run.bag.map(b => b.id), ...draft.fullBag.swapIds])]
+        .map(id => ({ id, name: ITEMS[id].n, value: AgentCore.itemValue(ITEMS[id]) })) }),
       popup: !D.dead && rulePopup ? structuredClone(rulePopup) : null, deferred, decisions,
       canEdit: !D.dead && !rulePopup && !draft && !deferred && (!!D.auto || !busy()),
     };
@@ -5026,7 +5076,7 @@ const Dungeon = (() => {
       if (a.t === 'resetRules') draft = AgentCore.defaultRules();
       else if (a.t === 'cancelRules') draft = null;
       else if (a.t === 'editRules' || a.t === 'applyRules') {
-        const next = AgentCore.editRules(draft, a.t === 'applyRules' && a.changes === undefined ? {} : a.changes);
+        const next = AgentCore.editRules(draft, a.t === 'applyRules' && a.changes === undefined ? {} : a.changes, ITEMS);
         if (!next) return { ok: false, why: L('잘못된 규칙 값', 'Invalid rule settings') };
         if (a.t === 'editRules') draft = next;
         else {
@@ -5101,7 +5151,9 @@ const Dungeon = (() => {
       mons: D.mons.filter(m => m.hp > 0 && seen(m)).map(m => agentCreature(m, p)),
       items: D.items.filter(i => D.visible[idx(i.x, i.y)] === 1).map(i => ({ x: i.x, y: i.y, name: i.money ? L('돈', 'Money') : ITEMS[i.id] ? ITEMS[i.id].n : String(i.id), n: i.n || 1, money: i.money || 0, price: i.price || 0, dist: cheb(i, p) })),
       traps: D.traps.filter(t => t.seen && D.explored[idx(t.x, t.y)]).map(t => ({ x: t.x, y: t.y, name: TRAPS[t.kind] ? TRAPS[t.kind].n : t.kind, dist: cheb(t, p) })),
-      foot: fi ? { name: ITEMS[fi.id].n, n: fi.n || 1 } : null,
+      foot: fi ? { id: fi.id, name: ITEMS[fi.id].n, n: fi.n || 1, fits: !!bagFits(fi.id),
+        value: AgentCore.itemValue(ITEMS[fi.id]), desc: itemDescription(ITEMS[fi.id]),
+        use: ITEMS[fi.id].use && ITEMS[fi.id].use !== 'none' ? ITEMS[fi.id].use : null } : null,
       dirs: DIRS.map(([dx, dy], d) => {
         const x = p.x + dx, y = p.y + dy, c = visibleAt(x, y);
         return {
@@ -5122,7 +5174,7 @@ const Dungeon = (() => {
       }),
       bag: run.bag.map((b, i) => {
         const it = ITEMS[b.id] || { n: String(b.id) };
-        return { slot: i, id: b.id, name: it.n, n: b.n || 1, desc: itemDescription(it) || '', use: it.use && it.use !== 'none' ? it.use : null, throwable: !!it.throw, held: !!it.held, holdBlock: it.held ? heldBlockReason(p.baseAbility ?? p.ability, b.id) || null : null };
+        return { slot: i, id: b.id, name: it.n, n: b.n || 1, value: AgentCore.itemValue(it), desc: itemDescription(it) || '', use: it.use && it.use !== 'none' ? it.use : null, throwable: !!it.throw, held: !!it.held, holdBlock: it.held ? heldBlockReason(p.baseAbility ?? p.ability, b.id) || null : null };
       }),
       bagMax: bagMax(),
       settings: { noBumpAttack: !!Game.save.settings.noBumpAttack },
@@ -5158,7 +5210,7 @@ const Dungeon = (() => {
     const valid = (n, count) => Number.isInteger(n) && n >= 0 && n < count;
     if (('dir' in a || ['move', 'face', 'throw'].includes(a.t)) && !valid(a.dir, DIRS.length)) return invalid(L('잘못된 방향', 'Invalid direction'));
     if (a.t === 'skill' && !valid(a.slot, p.moves.length)) return invalid(L('잘못된 기술 칸', 'Invalid move slot'));
-    if (['drop', 'use', 'hold', 'throw'].includes(a.t) && !valid(a.slot, run.bag.length)) return invalid(L('잘못된 가방 칸', 'Invalid bag slot'));
+    if (['drop', 'use', 'hold', 'throw', 'swap'].includes(a.t) && !valid(a.slot, run.bag.length)) return invalid(L('잘못된 가방 칸', 'Invalid bag slot'));
     if (a.t === 'throw' && p.status === 'slp') return invalid(L('잠들어 있음', 'Asleep'));
     if (a.t === 'use' && ITEMS[run.bag[a.slot].id]?.use === 'ppOne' && !valid(a.move, p.moves.length)) return invalid(L('회복할 기술을 고른다', 'Choose a move to restore PP'));
     const snap = agentSnapshot();
@@ -5196,6 +5248,8 @@ const Dungeon = (() => {
         equipHeld(a.slot); return { ok: true, noTurn: true };
       }
       case 'pick': return r(act({ t: 'foot', mode: 'pick' }));
+      case 'swap': return r(act({ t: 'foot', mode: 'swap', slot: a.slot }));
+      case 'useFoot': return r(act({ t: 'foot', mode: 'use', slot: a.move }));
       case 'look':
         D.lookNext = false; updateLookBtn();
         toggleLook();

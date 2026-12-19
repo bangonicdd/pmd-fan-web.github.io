@@ -36,6 +36,55 @@ function snap(over = {}) {
 }
 const find = (acts, label) => acts.find(a => a.label.includes(label));
 
+test('full bag edits validate action scope and copy the allowed item IDs', () => {
+  const rules = A.defaultRules(), catalog = { apple: {}, quest: {} };
+  assert.deepEqual(rules.fullBag, { enabled: true, response: 'stop', actions: { explore: true, travel: true }, value: 0, keepOne: true, swapIds: [] });
+  const ids = ['apple', 'apple'];
+  const next = A.editRules(rules, { fullBag: { actions: { travel: false }, value: 600, swapIds: ids } }, catalog);
+  ids.push('quest');
+  assert.deepEqual(next.fullBag.swapIds, ['apple']);
+  assert.deepEqual(next.fullBag.actions, { explore: true, travel: false });
+  for (const patch of [{ actions: { fight: true } }, { value: -1 }, { value: 1.5 }, { keepOne: 1 },
+    { swapIds: 'apple' }, { swapIds: ['apple', 'unknown'] }, { swapIds: ['quest'] }, { swapIds: ['toString'] }])
+    assert.equal(A.editRules(rules, { hp: { value: 90 }, fullBag: patch }, catalog), null);
+  assert.deepEqual(rules, A.defaultRules());
+});
+
+test('auto-swap protects stacks, last copies and unlisted goods and requires a strict upgrade', () => {
+  const catalog = { apple: { price: 50 }, oran: { price: 100 }, candy: { price: 0, dgPrice: 12000 }, gravel: { price: 40, stack: true } };
+  const bag = ['gravel', 'apple', 'oran', 'oran'].map((id, slot) => ({ id, n: slot ? 1 : 5 }));
+  const rule = A.defaultRules().fullBag;
+  const slot = id => A.swapSlot(rule, { id }, bag, catalog);
+  assert.equal(slot('candy'), -1);
+  rule.swapIds = ['apple', 'gravel', 'oran'];
+  assert.equal(slot('candy'), 2);
+  assert.equal(slot('oran'), -1);
+  rule.keepOne = false;
+  assert.equal(slot('candy'), 1);
+  rule.swapIds = ['oran', 'gravel'];
+  assert.equal(slot('candy'), 2);
+  catalog.apple.price = 100;
+  assert.equal(slot('apple'), -1);
+  rule.value = 12000;
+  assert.equal(slot('candy'), 2);
+  rule.value++;
+  assert.equal(slot('candy'), -1);
+});
+
+test('underfoot actions use physical swap sizes, native stack fit and PP targets', () => {
+  const s = snap({ bagMax: 3, foot: { name: '과사열매', fits: false, use: 'ppOne', n: 1 } });
+  s.bag = [5, 3, 5].map((n, slot) => ({ ...s.bag[1], id: 'gravel', n, slot }));
+  const options = t => A.stateJson(s).actions.filter(a => a.act.t === t);
+  assert.deepEqual(options('swap').map(a => a.act.slot), [0, 1]);
+  assert.match(options('swap')[0].label, /돌멩이 ×5.*과사열매/);
+  assert.deepEqual(options('useFoot').map(a => a.act.move), [0, 1]);
+  assert.deepEqual(options('pick'), []);
+  s.me.status = 'slp';
+  assert.deepEqual(options('useFoot'), []);
+  s.foot = { name: '돌멩이', fits: true, n: 2 };
+  assert.equal(options('pick').length, 1);
+});
+
 test('방향 이름과 상대 위치', () => {
   assert.equal(A.dirName(2), '동');
   assert.equal(A.dirName(4), '북');

@@ -173,6 +173,11 @@ const AgentView = (() => {
     if (t === 'move') return `${s.dirs[dir]?.creature?.hostile ? L('부딪혀 공격', 'Bump attack') : L('이동', 'Move')} ${AgentCore.dirName(dir)}`;
     if (t === 'skill') return s.moves[slot]?.name || L('기술', 'Move');
     if (t === 'attack') return `${L('공격', 'Attack')} ${AgentCore.dirName(s.me.dir)}`;
+    if (t === 'foot' && s.foot) {
+      if (mode === 'swap') return L(`${s.bag[slot].name} → ${s.foot.name} 교환`, `Swap ${s.bag[slot].name} for ${s.foot.name}`);
+      if (mode === 'use') return L(`발밑의 ${s.foot.name} 사용`, `Use ${s.foot.name} underfoot`);
+      if (mode === 'pick') return L(`${s.foot.name} 줍기`, `Pick up ${s.foot.name}`);
+    }
     if (t === 'item') {
       const verb = L({ use: '사용', throw: '던지기', drop: '내려놓기' }, { use: 'Use', throw: 'Throw', drop: 'Drop' });
       return `${verb[mode] || mode} ${s.bag[slot]?.name || ''}`;
@@ -228,7 +233,7 @@ const AgentView = (() => {
         ? L('한 턴 기다리는 동안 주변의 적이 행동할 수 있습니다.', 'Nearby enemies may act while you wait one turn.')
         : L('한 턴 기다립니다.', 'Wait one turn.');
       const tooltip = hint ? ` title="${esc(hint)}" aria-description="${esc(hint)}"` : '';
-      const name = a.act.t === 'throw' ? ` aria-label="${esc(a.label)}"` : '';
+      const name = a.picker ? ` aria-label="${esc(a.label)}"` : '';
       return `<button type="button" data-agent-act="${esc(JSON.stringify(a.act))}"${name}${tooltip}${a.disabled ? ' disabled' : ''}>${esc(a.label)}</button>${a.disabled ? ` <span class="why">${L('못 함', 'Unavailable')}: ${esc(a.why)}</span>` : ''}`;
     }
     function row(a) {
@@ -295,6 +300,14 @@ const AgentView = (() => {
   let ruleDialog = null, dialogKey = '';
   const ruleTitle = L('자동 행동 규칙', 'Automation rules');
   const ruleButton = (t, label) => `<button type="button" data-rule="${t}">${esc(label)}</button>`;
+  function swapForm(rule, choices) {
+    const options = choices.map(({ id, name, value }) =>
+      `<label><input type="checkbox" data-swap-id="${esc(id)}"${rule.swapIds.includes(id) ? ' checked' : ''}> ${esc(name)} (₽${value})</label>`);
+    return `<p>${L('기준 미만은 지나갑니다. 아래에서 선택한 도구 중 가장 싼 것보다 비쌀 때만 한 턴을 써서 자동 교환합니다. 여러 개가 겹친 칸은 제외합니다. 선택하지 않거나 교환할 수 없으면 위의 대응을 따릅니다.',
+      'Pass items below the minimum. Select items below to allow automatic swaps. Each swap costs one turn and trades the cheapest eligible item for a more expensive one. Stacks of two or more are protected. If no swap is possible, the response above applies.')}</p>
+      <div role="group" aria-label="${L('자동 교환 허용', 'Allow auto-swap')}">${L('내려놓아도 되는 도구', 'May leave behind')} · ${options.join(' · ') || L('가방이 비었습니다', 'Bag empty')}</div>
+      <label><input type="checkbox" data-key="keepOne"${rule.keepOne ? ' checked' : ''}> ${L('종류별로 한 개는 남기기', 'Keep one of each')}</label>`;
+  }
   function ruleForm(auto) {
     const check = (key, label, on) => `<label><input type="checkbox" data-key="${key}"${on ? ' checked' : ''}> ${esc(label)}</label>`;
     const fields = auto.definitions.map(({ id, label, min, max, actions }) => {
@@ -306,7 +319,8 @@ const AgentView = (() => {
         <label>${L('대응', 'Response')} <select data-key="response">
           <option value="stop">${L('자동 행동 멈추기', 'Stop automatic play')}</option>
           <option value="popup"${rule.response === 'popup' ? ' selected' : ''}>${L('일시 정지 및 알림 표시', 'Pause and show a popup')}</option>
-        </select></label><div>${L('적용 대상', 'Applies to')} · ${targets}</div></fieldset>`;
+        </select></label><div>${L('적용 대상', 'Applies to')} · ${targets}</div>
+        ${id === 'fullBag' ? swapForm(rule, auto.swapChoices) : ''}</fieldset>`;
     });
     return `<p>${L('새로고침하면 기본값으로 돌아갑니다. 알림은 직접 조작도 멈춥니다. 기술 필터는 안전한 행동이 없을 때만 멈춥니다.',
       'Reloading restores defaults. Popups also pause manual input. Move filters stop play only when no safe action remains.')}</p>
@@ -317,11 +331,12 @@ const AgentView = (() => {
     const changes = {};
     for (const field of ruleDialog.querySelectorAll('fieldset')) {
       const patch = changes[field.dataset.id] = {};
+      if (field.dataset.id === 'fullBag') patch.swapIds = [...field.querySelectorAll('[data-swap-id]:checked')].map(input => input.dataset.swapId);
       for (const input of field.querySelectorAll('[data-key]')) {
         const key = input.dataset.key;
         if (key === 'value') patch.value = input.valueAsNumber;
         else if (key === 'response') patch.response = input.value;
-        else if (key === 'enabled') patch.enabled = input.checked;
+        else if (key === 'enabled' || key === 'keepOne') patch[key] = input.checked;
         else (patch.actions ??= {})[key] = input.checked;
       }
     }
@@ -547,7 +562,8 @@ const AgentView = (() => {
       else if (box.childElementCount === 1)
         box.insertAdjacentHTML('beforeend', box.id === 'agent-full-log' ? allTurns() : allEvents());
     }, true);
-    UI.onAgentChoice = markInput;
+    // Retire the mirrored choices before a keyboard user reopens the same bag.
+    UI.onAgentChoice = () => { markInput(); requestRefresh(); };
     UI.agentChoiceAllowed = (top, i) => !readDialog(top).choices[i].human;
     // Inert prevents pointer and keyboard activation. Scripted click() can
     // still reach a covered Buy button or a lower dialog.
