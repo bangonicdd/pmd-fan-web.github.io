@@ -43,7 +43,7 @@ const AgentSave = (() => {
     };
   }
   // 패널 맨 아래에 붙인다. 패널은 내용이 바뀌면 innerHTML을 통째로 다시 그리므로 이 칸은 따로 들고 있다가
-  // 다시 그린 뒤에 다시 붙인다 (agent.js render). 요청할 때만 보여서 평소 출력은 그대로 작다
+  // 정보 탭에 머무는 동안에만 다시 붙인다 (agent.js render).
   let node = null, owner = null;
   async function show(save, version, parent) {
     close();
@@ -78,6 +78,6 @@ const AgentSave = (() => {
     if (node && owner !== save) close();
     if (node) parent.appendChild(node);
   }
-  return { encode, show, restore };
+  return { encode, show, close, restore };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = AgentSave;

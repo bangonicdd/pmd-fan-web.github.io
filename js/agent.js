@@ -114,6 +114,8 @@ const AgentView = (() => {
     { title: 'Title', town: 'Town', dungeon: 'Dungeon', starter: 'Choose a partner' });
 
   // ── 입력 ──
+  const canShowSave = () => on && Game.save && !Dungeon.floor &&
+    document.querySelector('#town-screen.active:not([inert]) #tab-content [data-act="save-text"]');
   const humanReason = m => L(`사람 확인 필요${m.human ? ': ' + m.human : ''}. 사람이 게임 창에서 직접 고른다`,
     `Human confirmation required${m.human ? ': ' + m.human : ''}. Choose in the game window.`);
   function perform(act) {
@@ -122,11 +124,11 @@ const AgentView = (() => {
     const v = view();
     const mark = boundary();
     const auto = v.snap?.automation;
-    if (act.t === 'saveText') {   // 세이브를 글로 (턴을 쓰지 않고, 창이 열려 있거나 자동 행동 중에도)
-      if (!Game.save) return reject(L('세이브가 없다', 'No save yet'));
+    if (act.t === 'saveText') {
+      if (!canShowSave()) return reject(L('마을의 정보 탭에서 세이브를 글로 볼 수 있다', 'Open Info in Town to show save text'));
       if (!globalThis.crypto?.subtle) return reject(L('세이브 글은 HTTPS 또는 localhost에서 사용할 수 있다', 'Save text requires HTTPS or localhost'));
       AgentSave.show(Game.save, GAME_VERSION, panel);
-      return done(L('세이브 글을 요청했다. 턴을 쓰지 않았다', 'Requested save text. No turn spent'));
+      return done(L('세이브 글을 요청했다', 'Requested save text'));
     }
     if (['rules', 'reviewRules', 'editRules', 'applyRules', 'resetRules', 'cancelRules', 'acknowledge'].includes(act.t)) {
       const result = D().ruleAction(act);
@@ -217,7 +219,6 @@ const AgentView = (() => {
   // ── 그리기 ──
   const block = (id, title, inner) => `<section class="agent-block" id="agent-${id}"><h2>${esc(title)}</h2>${inner}</section>`;
   const pre = lines => `<pre>${esc(lines.join('\n'))}</pre>`;
-  const saveButton = () => `<p><button type="button" data-agent-act='{"t":"saveText"}'>${L('세이브를 글로 보기 (턴 안 씀)', 'Show save as text (no turn)')}</button></p>`;
   const hintLine = (line, hint) => hint
     ? `<span role="group" title="${esc(hint)}" aria-description="${esc(hint)}">${esc(line)}</span>`
     : esc(line);
@@ -482,7 +483,7 @@ const AgentView = (() => {
     if (v.inDungeon) {
       const s = v.snap, acts = AgentCore.actions(s);
       const status = [...AgentCore.statusLines(s, hintLine), ...rescueLines.map(esc)];
-      parts.push(block('status', L('1. 상태', '1. Status'), `<pre>${status.join('\n')}</pre>${saveButton()}`));
+      parts.push(block('status', L('1. 상태', '1. Status'), `<pre>${status.join('\n')}</pre>`));
       const [bounds, ...rows] = AgentCore.mapLines(s);
       const legend = rows.splice(s.map.rows.length);
       parts.push(block('map', L('2. 지도 (시야 안)', '2. Map (visible area)'), pre([bounds]) +
@@ -505,7 +506,7 @@ const AgentView = (() => {
         `${L('계정', 'Account')}: ${AgentCore.accountText(account)}`, v.imported, ...rescueLines];
       if (!v.town) status.push(L('게임 화면의 버튼을 쓴다. 던전에 들어가면 이 칸이 다섯 칸 화면으로 바뀐다.',
         'Use the game controls. The five dungeon sections appear when you enter a dungeon.'));
-      parts.push(block('status', L('상태', 'Status'), pre(status.filter(Boolean)) + (Game.save ? saveButton() : '')));
+      parts.push(block('status', L('상태', 'Status'), pre(status.filter(Boolean))));
       if (v.modal) parts.push(block('actions', L('열린 창', 'Dialog'), modalBlock(v.modal)));
       if (v.town) parts.push(block('town', L('마을', 'Town'), AgentTown.townHtml(v.town)));
       parts.push(eventsBlock());
@@ -515,7 +516,7 @@ const AgentView = (() => {
     else if (!v.town || (!v.modal && document.activeElement !== document.body && !document.activeElement?.closest('#agent-actions'))) focusedTown = '';
     const showKeys = panel.querySelector('.agent-shortcuts')?.open;
     panel.innerHTML = parts.join('');
-    AgentSave.restore(Game.save, panel);
+    AgentSave.restore(canShowSave() ? Game.save : null, panel);
     if (showKeys && shortcuts && !v.modal) panel.querySelector('.agent-shortcuts').open = true;
     showRules(v.snap?.automation, v.snap?.automation?.popup ? AgentCore.actions(v.snap) : []);
     AgentTown.afterRender(panel, editing);
@@ -651,7 +652,7 @@ const AgentView = (() => {
     get on() { return on; },
     state: () => stateJson(view()),
     act: a => (on ? perform(a) : { ok: false, why: L('AI·텍스트 모드가 꺼져 있다 (?agent=1 또는 첫 화면 버튼으로 켠다)', 'AI text mode is off. Enable it on the title screen or with ?agent=1.') }),
-    saveText: async () => on && Game.save ? AgentSave.encode(Game.save, GAME_VERSION) : null,
+    saveText: async () => canShowSave() ? AgentSave.encode(Game.save, GAME_VERSION) : null,
     text() { return panel ? panel.innerText + (ruleDialog ? '\n' + ruleDialog.innerText : '') : ''; },
     events: loadEvents,
   };

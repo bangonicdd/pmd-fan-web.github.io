@@ -1258,6 +1258,8 @@ const Game = (() => {
       }
       scrollAnchor = null;
     }
+    // A native tab change can happen between two agent panel refreshes.
+    if (window.AGENT_MODE && renderedTab === 'info' && !sameTab) AgentSave.close();
     renderedTab = tab;
     if (tab === 'mission') checkOnline();
     el.onclick = e => { const b = e.target.closest('[data-act]'); if (b && !b.disabled) onAction(b.dataset.act, b.dataset.arg); };
@@ -2346,6 +2348,8 @@ const Game = (() => {
   function tabInfo() {
     const cr = DATA.species[save.current].cr || ['?', '?'];
     const s = save.settings;
+    const saveText = window.AGENT_MODE
+      ? ` <button class="btn ghost" data-act="save-text">${L('세이브를 글로 보기', 'Show save as text')}</button>` : '';
     return LANG === 'en' ? `<h3>Version</h3>
       <div class="row"><span class="grow">Labyrinth Explorers <b>v${GAME_VERSION}</b> <span class="dim">(${GAME_DATE})</span>${ENV === 'dev' ? ' <span class="tag">dev</span>' : ''}${updateVer ? ` <a href="#" data-act="update">🔔 New v${esc(updateVer)}</a>` : ''}
         <div class="dim">When trading rescue codes or Daily records with friends, make sure you're on the same version.</div></span>
@@ -2361,7 +2365,7 @@ const Game = (() => {
       ${ENV === 'dev' ? '<div class="btns"><button class="btn ghost" data-act="dev-admin" title="Only visible locally (dev)">🛠 Make operator test account (dev)</button></div>' : ''}
       <h3>Save data</h3>
       <p class="dim">${Online.loggedIn() ? 'Your save is stored in this browser and in the cloud. Export it to a file now and then, just in case.' : 'Your save is stored only in this browser. Export it to a file before clearing browser data or moving to another computer.'}</p>
-      <div class="btns"><button class="btn" data-act="save-export">💾 Export save</button> <button class="btn ghost" data-act="save-import">📂 Load save</button> <button class="btn ghost danger" data-act="reset">Reset save data</button>
+      <div class="btns"><button class="btn" data-act="save-export">💾 Export save</button>${saveText} <button class="btn ghost" data-act="save-import">📂 Load save</button> <button class="btn ghost danger" data-act="reset">Reset save data</button>
         <input type="file" id="save-file" accept=".json,application/json" hidden></div>
       ${backups().length ? `<p class="dim">Backups made automatically on updates (last 3)</p>${backups().map((b, i) => `<div class="row"><span class="grow">v${esc(b.ver)} save <span class="dim">${esc(new Date(b.at).toLocaleString())}</span></span>
         <button class="btn sm ghost" data-act="restore-backup" data-arg="${i}">Restore this backup</button></div>`).join('')}` : ''}
@@ -2393,7 +2397,7 @@ const Game = (() => {
       ${ENV === 'dev' ? '<div class="btns"><button class="btn ghost" data-act="dev-admin" title="로컬(개발)에서만 보입니다">🛠 운영자 테스트 계정으로 만들기 (개발용)</button></div>' : ''}
       <h3>세이브 관리</h3>
       <p class="dim">${Online.loggedIn() ? '세이브는 이 브라우저와 클라우드에 저장됩니다. 만일을 위해 가끔 파일로도 내보내 두세요.' : '세이브는 이 브라우저에만 저장됩니다. 브라우저 데이터를 지우거나 다른 컴퓨터로 옮기기 전에 파일로 내보내 두세요.'}</p>
-      <div class="btns"><button class="btn" data-act="save-export">💾 세이브 내보내기</button> <button class="btn ghost" data-act="save-import">📂 세이브 불러오기</button> <button class="btn ghost danger" data-act="reset">저장 데이터 초기화</button>
+      <div class="btns"><button class="btn" data-act="save-export">💾 세이브 내보내기</button>${saveText} <button class="btn ghost" data-act="save-import">📂 세이브 불러오기</button> <button class="btn ghost danger" data-act="reset">저장 데이터 초기화</button>
         <input type="file" id="save-file" accept=".json,application/json" hidden></div>
       ${backups().length ? `<p class="dim">업데이트할 때 자동으로 만든 백업 (최근 3개)</p>${backups().map((b, i) => `<div class="row"><span class="grow">v${esc(b.ver)} 세이브 <span class="dim">${esc(new Date(b.at).toLocaleString())}</span></span>
         <button class="btn sm ghost" data-act="restore-backup" data-arg="${i}">이 백업으로 복원</button></div>`).join('')}` : ''}
@@ -2632,6 +2636,7 @@ const Game = (() => {
       }
       case 'toggle-shiny': { const ch = save.roster[tmWho()]; if (!shinyOk(tmWho())) return; ch.shiny = !ch.shiny; UI.toast(ch.shiny ? L('✨ 이로치로 바꿨습니다.', '✨ Switched to shiny.') : L('보통 모습으로 바꿨습니다.', 'Switched to normal colors.')); break; }
       case 'save-export': exportSave(); return;
+      case 'save-text': AgentMode.act({ t: 'saveText' }); return;
       case 'save-import': document.getElementById('save-file').click(); return;
       case 'unhold': { const ch = save.roster[arg ? +arg : save.current]; if (ch && ch.held) { storeKeep(ch.held); ch.held = null; UI.toast(L('지닌 물건을 창고에 넣었습니다.', 'Put the held item in storage.')); } break; }
       case 'hold': return chooseHeld(arg && save.roster[+arg] ? +arg : save.current);
