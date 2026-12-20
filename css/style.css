@@ -987,6 +987,9 @@ body.agent-mode #title-deco, body.agent-mode #view-wrap, body.agent-mode #hud, b
 body.agent-mode .screen.active { width: calc(100% - min(560px, 50vw)); }
 #agent-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 50vw); overflow: auto; z-index: 40; background: #0d1424; color: #eef; border-left: 2px solid #3a5a9a; padding: 8px 12px; box-sizing: border-box; font-size: 14px; line-height: 1.45; }
 #agent-panel.full { left: 0; width: auto; border-left: 0; }
+#agent-save-text { margin: 10px 0; border: 2px solid #ffd35a; padding: 6px 8px; font: 12px/1.4 monospace; word-break: break-all; }
+#agent-save-text h2 { font-size: 14px; margin: 0 0 4px; color: #ffd35a; }
+#agent-save-text ol { margin: 4px 0; padding-left: 0; list-style: none; }
 /* Leave both the native dialog and its text controls reachable. */
 body.agent-mode .modal-back { right: min(560px, 50vw); padding: 8px; }
 body.agent-mode .modal { max-width: 100%; max-height: 100%; }

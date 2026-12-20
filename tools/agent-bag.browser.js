@@ -40,7 +40,7 @@ async function test(browser) {
     return [s.dungeon.id, s.floor, s.turn, s.me.x, s.foot.id, s.foot.fits, s.bag.length === s.bagMax,
       s.actions.filter(a => a.act.t === 'swap').length, act('swap', { slot: -1 }).ok, act('pick').ok];
   }), ['beach', 5, 1, 11, 'apple', false, true, 1, false, false]);
-  assert.match(await run(() => AgentMode.text()), /Bag full.*Apple/);
+  await page.waitForFunction(() => /Bag full.*Apple/.test(AgentMode.text()));
   await click('Auto-explore');
   await idle();
   assert.deepEqual(await run(() => [state().turn, state().me.x, state().foot.id, state().lastAuto.turns]), [2, 12, 'deepseascale', 1]);
@@ -188,7 +188,7 @@ async function test(browser) {
   const ko = await floor(browser, true, 'ko');
   await ko.keyboard.press('o');
   await ko.waitForFunction(() => state().idle && state().foot);
-  assert.match(await ko.evaluate(() => AgentMode.text()), /가방이 가득.*사과/);
+  await ko.waitForFunction(() => /가방이 가득.*사과/.test(AgentMode.text()));
   await ko.close();
   const ordinary = await floor(browser, false);
   await ordinary.keyboard.press('g');

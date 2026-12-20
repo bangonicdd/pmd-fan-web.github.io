@@ -450,13 +450,20 @@ const Game = (() => {
   const standaloneApp = () => !!(navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches));
   function renderAcct() {
     const el = document.getElementById('title-acct'); if (!el) return;
-    if (!Online.enabled()) { el.innerHTML = ''; return; }
+    if (!Online.enabled()) {
+      el.innerHTML = '';
+      if (window.AGENT_MODE) addTitleImport(el);
+      return;
+    }
     el.innerHTML = Online.loggedIn()
       ? L(`<span>☁ <b>${esc(Online.name())}</b> 님 · 클라우드 세이브 사용 중</span> <button class="btn sm ghost" data-acct>계정</button>`, `<span>☁ <b>${esc(Online.name())}</b> · using cloud save</span> <button class="btn sm ghost" data-acct>Account</button>`)
       : L(`<button class="btn sm" data-acct>☁ 로그인 / 계정 만들기</button><div class="dim tiny">로그인 없이도 플레이할 수 있어요. 로그인하면 다른 기기에서 이어하고 구조 게시판을 쓸 수 있어요.</div>`, `<button class="btn sm" data-acct>☁ Sign in / Create account</button><div class="dim tiny">You can play without signing in. Signing in lets you continue on other devices and use the rescue board.</div>`)
         // 홈 화면에 추가한 웹앱은 (특히 아이폰) 브라우저와 저장 공간이 따로라 세이브가 보이지 않는다: 옮겨 오는 방법 안내
         + (standaloneApp() && !save ? L('<div class="warn tiny">📱 홈 화면 앱은 브라우저와 저장 공간이 따로예요. 브라우저에서 하던 세이브는 로그인(클라우드 세이브)하거나, 브라우저에서 세이브 내보내기 → 여기서 불러오기로 옮겨 올 수 있어요.</div>', '<div class="warn tiny">📱 The home-screen app has storage separate from the browser. Bring your browser save over by signing in (cloud save), or export it in the browser and load it here.</div>') : '');
     el.querySelector('[data-acct]').onclick = () => accountDialog();
+    addTitleImport(el);
+  }
+  function addTitleImport(el) {
     // 세이브가 없을 때: 처음 화면에서 바로 세이브 파일을 불러올 수 있게 (홈 화면 앱으로 옮겨 올 때 등)
     if (!save) {
       el.insertAdjacentHTML('beforeend', `<div><label class="btn sm ghost">${L('📂 세이브 파일 불러오기', '📂 Load save file')}<input type="file" accept=".json,application/json" hidden id="title-import"></label></div>`);
