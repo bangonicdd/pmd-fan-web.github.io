@@ -115,6 +115,47 @@ async function targets(browser) {
   console.log('Facing, obstacles, range and named throw buttons in DOM and Chrome accessibility tree passed');
 }
 
+async function repeatedThrows(browser) {
+  const page = await guest(browser, true, 'en');
+  await page.evaluate(() => {
+    setup();
+    // Suppress recruitment and EXP prompts. Each target falls to one hit.
+    Object.assign(Dungeon.run, { mode: 'rogue', hard: true,
+      bag: [{ id: 'gravel', n: 1 }, { id: 'thorn', n: 4 }, { id: 'gravel', n: 2 }] });
+    enemy(2, 0, true).hp = 1;
+    Object.assign(enemy(0, 1, true), { hp: 1, napping: false });
+    AgentView.refresh();
+  });
+  const rocks = page.locator('#agent-actions details[data-throw-id=gravel]');
+  const summary = rocks.locator('summary');
+  const button = name => rocks.getByRole('button', { name });
+  assert.equal(await summary.innerText(), 'Throw: Gravelerock ×3 (2 slots)');
+  await summary.click();
+  assert.equal(await button(/at Rattata/).count(), 2);
+  await button(/at Rattata E\d+ \(east\)/).click();
+  await rocks.locator('summary').filter({ hasText: '×2 (1 slot)' }).waitFor();
+  assert.equal(await rocks.getAttribute('open'), '');
+  assert.equal(await rocks.locator('button').count(), 1);
+  const south = button(/at Rattata E\d+ \(south\)/);
+  assert.deepEqual(JSON.parse(await south.getAttribute('data-agent-act')), { t: 'throw', slot: 1, dir: 0 });
+  // No second throw during redraws or the next native input window.
+  await page.waitForTimeout(350);
+  assert.deepEqual(await page.evaluate(() => [state().turn, state().me.dir, state().bag[1].n]), [1, 2, 2]);
+  await south.click();
+  const facing = button(/×1 \(1 slot\).*Facing \(south\).*no visible target/);
+  await facing.waitFor();
+  assert.equal(await rocks.locator('button').count(), 1);
+  await facing.click();
+  await page.waitForFunction(() => state().idle && document.querySelector('#agent-actions details[data-throw-id=thorn]') &&
+    !document.querySelector('#agent-actions details[data-throw-id=gravel]'));
+  assert.equal(await rocks.count(), 0);
+  assert.deepEqual(await page.evaluate(() => [state().turn, state().bag.map(i => i.id)]), [3, ['thorn']]);
+  await page.evaluate(() => { Dungeon.addToBag('gravel', 2); AgentView.refresh(); });
+  assert.equal(await rocks.getAttribute('open'), null);
+  await page.close();
+  console.log('Repeated throws update stacks, slots and targets, then retire the exhausted picker');
+}
+
 async function dialogs(browser, lang) {
   const page = await titlePage(browser, true, lang);
   const panel = page.locator('#agent-actions');
@@ -149,6 +190,7 @@ async function dialogs(browser, lang) {
   try {
     await inspection(browser);
     await targets(browser);
+    await repeatedThrows(browser);
     for (const lang of ['en', 'ko']) await dialogs(browser, lang);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -21,7 +21,7 @@ const AgentView = (() => {
     eventMark = mark.events;
   }
   let lastBundle = null, lastResult = '', renderKey = '', panel = null;
-  let learnedMoves = [];
+  let learnedMoves = [], bundleHints = [];
 
   // ── 처음 화면 버튼 (보통 화면에도 하나 생긴다) ──
   function titleButton() {
@@ -40,7 +40,7 @@ const AgentView = (() => {
   function loadEvents() { try { return JSON.parse(localStorage.getItem(EVENTS_KEY) || '[]'); } catch (e) { return []; } }
   function addEvent(kind, text, extra) {
     text = AgentCore.plain(text).slice(0, 300);
-    if (!text || !EVENT_RE.test(text)) return;
+    if (!text || (!extra?.reward && !EVENT_RE.test(text))) return;
     const list = loadEvents();
     list.push({ at: Date.now(), kind, text, ...extra });
     while (list.length > EVENTS_MAX) list.shift();
@@ -49,7 +49,9 @@ const AgentView = (() => {
   function hookUi() {
     const open = UI.open, toast = UI.toast;
     UI.open = opts => { try { addEvent(L('창', 'Dialog'), `${opts.title || ''} ${opts.html || ''}`); } catch (e) { /* 기록 실패는 게임을 막지 않는다 */ } return open(opts); };
-    UI.toast = text => { try { addEvent(L('알림', 'Notice'), text); } catch (e) { /* 위와 같다 */ } return toast(text); };
+    // The reward may be credited several dialogs or seconds before its notice.
+    UI.onAgentReward = (reward, text) => { try { addEvent(L('보상', 'Reward'), text, { reward }); } catch (e) { /* 위와 같다 */ } };
+    UI.toast = (text, opts) => { try { if (!opts?.agentRecorded) addEvent(L('알림', 'Notice'), text); } catch (e) { /* 위와 같다 */ } return toast(text); };
   }
   const timeText = at => new Date(at).toLocaleString(L('ko-KR', 'en-US'), { hour12: false });
 
@@ -68,7 +70,7 @@ const AgentView = (() => {
       if (items && c.bagSlot != null) {
         const item = items.get(c.bagSlot);
         if (!item) return;
-        label = `${label.replace(/ ×\d+$/, '')} ×${item.n}`;
+        label = label.replace(/ ×\d+$/, '') + AgentCore.bagCount(item);
       }
       rows.push({ i, label, sub: AgentCore.plain(c.sub || ''), disabled: !!c.disabled, human: c.human });
     });
@@ -114,6 +116,7 @@ const AgentView = (() => {
     { title: 'Title', town: 'Town', dungeon: 'Dungeon', starter: 'Choose a partner' });
 
   // ── 입력 ──
+  const answered = L('창에 답했다', 'Answered the dialog');
   const canShowSave = () => on && Game.save && !Dungeon.floor &&
     document.querySelector('#town-screen.active:not([inert]) #tab-content [data-act="save-text"]');
   const humanReason = m => L(`사람 확인 필요${m.human ? ': ' + m.human : ''}. 사람이 게임 창에서 직접 고른다`,
@@ -162,7 +165,7 @@ const AgentView = (() => {
       if (act.t === 'cancel' && !v.modal.cancel) return reject(L('닫을 수 없는 창이다', 'Cannot close this dialog'));
       const ok = act.t === 'choose' ? UI.chooseTop(act.i) : UI.cancelTop();
       if (!ok) return reject(L('창이 받아들이지 않았다', 'Dialog input rejected'));
-      return done(L('창에 답했다', 'Answered the dialog'));
+      return done(answered);
     }
     if (!v.inDungeon) return reject(L('던전 밖이다 (게임 화면의 버튼을 쓴다)', 'Outside the dungeon. Use the game controls.'));
     if (act.t !== 'stop' && !v.idle) {
@@ -192,12 +195,14 @@ const AgentView = (() => {
     }
     return mode || t;
   }
-  function recordTurn(before, action) {
+  function recordTurn(before, action, autoKind) {
     const mark = boundary();
     const start = fullLog.length, label = turnLabel(before, action);
     const previousMoves = learnedMoves.length;
     return after => {
       if (!before.auto) markInput(mark);
+      // A one-turn automatic fight also has no active sequence in before.auto.
+      if (!autoKind) panel.querySelector('#agent-full-log')?.removeAttribute('open');
       // Replacement choices arrive between turns. Keep them until another turn completes.
       learnedMoves = learnedMoves.slice(previousMoves);
       // The native counter advances partway through resolution. Stamp the
@@ -207,9 +212,11 @@ const AgentView = (() => {
       const result = AgentCore.bundle(before, after, entries);
       if (!result.summary.length) result.summary.push(`(${after.me.x},${after.me.y}) · HP ${after.me.hp}/${after.me.maxhp}`);
       lastBundle = { label, turn: after.turn, floor: after.floor, ...result };
-      for (const text of [`${before.me.name} · ${label}`, ...result.lines, ...result.summary]) {
-        fullLog.push({ text, turn: after.turn, floor: after.floor, n: logN++ });
-      }
+      bundleHints = entries.map(e => e.hint);
+      const stamp = (text, hint) => fullLog.push({ text, hint, turn: after.turn, floor: after.floor, n: logN++ });
+      stamp(`${before.me.name} · ${label}`);
+      for (const e of entries) stamp(e.text, e.hint);
+      for (const text of result.summary) stamp(text);
       if (!after.auto) requestRefresh();
     };
   }
@@ -218,13 +225,17 @@ const AgentView = (() => {
 
   // ── 그리기 ──
   const block = (id, title, inner) => `<section class="agent-block" id="agent-${id}"><h2>${esc(title)}</h2>${inner}</section>`;
-  const pre = lines => `<pre>${esc(lines.join('\n'))}</pre>`;
+  const pre = (lines, hints) => `<pre>${lines.map((line, i) => hintLine(line, hints?.[i])).join('\n')}</pre>`;
   const hintLine = (line, hint) => hint
     ? `<span role="group" title="${esc(hint)}" aria-description="${esc(hint)}">${esc(line)}</span>`
     : esc(line);
   const nearbyHtml = (s, info) => `<pre>${AgentCore.nearbyLines(s, info, hintLine).join('\n')}</pre>`;
+  // Counts, slots and targets can all change during a throw. Retain only
+  // the item IDs of open pickers while the processing screen replaces them.
+  const openThrows = new Set();
   function actButtons(acts, s) {
     const groups = [], pickers = new Map();
+    for (const id of openThrows) if (!s.bag.some(b => b.id === id)) openThrows.delete(id);
     for (const a of acts) {
       if (a.picker) {
         if (pickers.has(a.picker)) { pickers.get(a.picker).push(a); continue; }
@@ -235,7 +246,8 @@ const AgentView = (() => {
       g.list.push(a);
     }
     function button(a) {
-      let hint = a.act.t === 'use' && AgentCore.itemHint(s.bag[a.act.slot].use);
+      const item = a.act.t === 'use' ? s.bag[a.act.slot] : a.act.t === 'useFoot' ? s.foot : null;
+      let hint = item && AgentCore.itemHint(item.use, item.id);
       if (a.act.t === 'move' && a.disabled) hint = a.why;
       if (a.act.t === 'wait') hint = s.mons.some(m => m.hostile)
         ? L('한 턴 기다리는 동안 주변의 적이 행동할 수 있습니다.', 'Nearby enemies may act while you wait one turn.')
@@ -250,7 +262,9 @@ const AgentView = (() => {
         <label>Y <input name="y" type="number" min="0" required value="${a.act.y}"></label>
         <button type="submit">${esc(a.label)}</button></form></li>`;
       if (!a.picker) return `<li>${button(a)}</li>`;
-      return `<li><details><summary>${esc(a.picker)}</summary>${pickers.get(a.picker).map(button).join(' ')}</details></li>`;
+      const id = a.act.t === 'throw' && s.bag[a.act.slot].id;
+      const attrs = id ? ` data-throw-id="${esc(id)}"${openThrows.has(id) ? ' open' : ''}` : '';
+      return `<li><details${attrs}><summary>${esc(a.picker)}</summary>${pickers.get(a.picker).map(button).join(' ')}</details></li>`;
     }
     return groups.map(g => `<div class="agent-group"><h3>${esc(g.name)}</h3><ul>${g.list.map(row).join('')}</ul></div>`).join('');
   }
@@ -291,12 +305,13 @@ const AgentView = (() => {
     const open = panel.querySelector('#' + id)?.open;
     return `<details id="${id}" data-history${open ? ' open' : ''}><summary>${title}</summary>${open ? content() : ''}</details>`;
   }
-  const allTurns = () => pre(AgentCore.logLines(fullLog, logMark));
+  const logHtml = (entries, mark) => `<pre>${AgentCore.logLines(entries, mark, hintLine).join('\n')}</pre>`;
+  const allTurns = () => logHtml(fullLog, logMark);
   const allEvents = () => eventList(loadEvents());
   function logBlock() {
-    const lines = AgentCore.logLines(fullLog.slice(logMark));
+    const entries = fullLog.slice(logMark);
     return block('log', L('5. 마지막 입력 이후 로그', '5. Log since last input'),
-      (lines.length ? pre(lines) : '') + history('agent-full-log', L('전체 탐험 로그', 'Full run log'), allTurns));
+      (entries.length ? logHtml(entries) : '') + history('agent-full-log', L('전체 탐험 로그', 'Full run log'), allTurns));
   }
   function eventsBlock() {
     const fresh = eventN > eventMark ? eventList(loadEvents().slice(eventMark - eventN)) : '';
@@ -322,6 +337,11 @@ const AgentView = (() => {
       const rule = auto.draft[id];
       const number = min == null ? '' : `<input type="number" required data-key="value" min="${min}" max="${max}" value="${rule.value}" aria-label="${esc(label)}">`;
       const targets = actions.map(k => rule.actions ? check(k, AgentCore.autoName(k), rule.actions[k]) : AgentCore.autoName(k)).join(' · ');
+      if (id === 'ignorePoisonDamage') return `<fieldset data-id="${id}">
+        ${check('enabled', label, rule.enabled)}
+        <div>${L('독으로 HP는 계속 줄어듭니다. 다른 피해나 HP 기준으로는 멈춥니다.',
+          'Poison still drains HP. Other damage and HP limits can still stop automatic play.')}</div>
+        <div>${L('적용 대상', 'Applies to')} · ${targets}</div></fieldset>`;
       return `<fieldset data-id="${id}"><legend>${esc(label)}</legend>
         ${check('enabled', L('사용', 'Enabled'), rule.enabled)} ${number}
         <label>${L('대응', 'Response')} <select data-key="response">
@@ -477,7 +497,7 @@ const AgentView = (() => {
     const pickingTile = v.snap?.pickingTile && !panel.querySelector('#agent-inspect');
     panel.classList.toggle('has-dialog', !!v.modal);
     panel.classList.toggle('full', v.inDungeon && !v.modal);
-    const sig = AgentCore.signal(v);
+    const sig = AgentCore.signal(v) + (v.snap ? ` · HP ${v.snap.me.hp}/${v.snap.me.maxhp}` : '');
     const parts = [`<div class="agent-signal" role="status" aria-live="polite">${esc(sig)}${lastResult ? ` · ${L('마지막 입력', 'Last input')}: ${esc(lastResult)}` : ''}</div>`];
     parts.push(shortcuts);
     if (v.inDungeon) {
@@ -496,7 +516,7 @@ const AgentView = (() => {
       else actHtml = `<p>${L('처리 중이다. 지금 누르면 거절된다.', 'Processing. Input unavailable.')}</p>`;
       parts.push(block('actions', L('4. 할 수 있는 행동', '4. Actions'), actHtml));
       if (lastBundle) parts.push(block('bundle', AgentCore.bundleTitle(lastBundle, v.modal),
-        pre([...lastBundle.lines.map(t => `· ${t}`), ...(lastBundle.summary.length ? [L('요약:', 'Summary:'), ...lastBundle.summary.map(t => `  ${t}`)] : [])])));
+        pre([...lastBundle.lines.map(t => `· ${t}`), ...(lastBundle.summary.length ? [L('요약:', 'Summary:'), ...lastBundle.summary.map(t => `  ${t}`)] : [])], bundleHints)));
       parts.push(logBlock());
       parts.push(eventsBlock());
       parts.push(`<details class="agent-block" id="agent-json"><summary>${L('JSON (같은 상태)', 'JSON (same state)')}</summary><pre>${esc(JSON.stringify(stateJson(v, acts), null, 1))}</pre></details>`);
@@ -567,13 +587,19 @@ const AgentView = (() => {
     document.body.appendChild(panel);
     panel.addEventListener('toggle', e => {
       const box = e.target;
-      if (!box.matches('[data-history]') || !panel.contains(box)) return;
+      if (!panel.contains(box)) return;
+      if (box.dataset.throwId) {
+        if (box.open) openThrows.add(box.dataset.throwId);
+        else openThrows.delete(box.dataset.throwId);
+        return;
+      }
+      if (!box.matches('[data-history]')) return;
       if (!box.open) box.querySelector('summary').nextElementSibling?.remove();
       else if (box.childElementCount === 1)
         box.insertAdjacentHTML('beforeend', box.id === 'agent-full-log' ? allTurns() : allEvents());
     }, true);
     // Retire the mirrored choices before a keyboard user reopens the same bag.
-    UI.onAgentChoice = () => { markInput(); requestRefresh(); };
+    UI.onAgentChoice = () => { markInput(); lastResult = answered; requestRefresh(); };
     UI.agentChoiceAllowed = (top, i) => !readDialog(top).choices[i].human;
     // Inert prevents pointer and keyboard activation. Scripted click() can
     // still reach a covered Buy button or a lower dialog.
@@ -615,6 +641,7 @@ const AgentView = (() => {
       if (logFloor !== Dungeon.floor) {
         logFloor = Dungeon.floor;
         lastBundle = null;
+        openThrows.clear();
         learnedMoves = [];
         const st = logFloor.stairs;
         const known = st && !logFloor.stairsHidden && logFloor.explored[st.y * logFloor.w + st.x];
@@ -622,7 +649,7 @@ const AgentView = (() => {
         fullLog.push({ text, turn: 0, floor: e.floor, newMap: true, n: logN++ });
       }
       if (detail?.learned) learnedMoves.push(detail.learned);
-      fullLog.push({ text: AgentCore.plain(e.text), turn: e.turn, floor: e.floor, n: logN++, defeated: detail?.defeated });
+      fullLog.push({ text: AgentCore.plain(e.text), turn: e.turn, floor: e.floor, n: logN++, defeated: detail?.defeated, hint: detail?.hint });
     });
     // A key held across an alert must be released before it can act again.
     const pressed = new Set(), held = new Set();

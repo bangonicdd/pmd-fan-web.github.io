@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
-const { guest, titlePage } = require('./agent-guest');
+const { guest, titlePage, enterTown } = require('./agent-guest');
 
 const decoder = path.resolve(__dirname, 'agent_save_decode.py');
 const button = '[data-act="save-export"] + [data-act="save-text"]';
@@ -18,23 +18,11 @@ async function unavailable(page) {
   assert.doesNotMatch(await page.evaluate(() => AgentMode.text()), /PMDSAVE1/);
 }
 
-async function startTown(page) {
-  await page.evaluate(async () => {
-    Starter.begin = choose => choose(25);
-    Story.check = () => {};
-    Story.pending = () => false;
-    await document.querySelector('#btn-start').onclick();
-    UI.closeAll();
-    Game.save.giftsGot = GLOBAL_GIFTS.map(g => g.id);
-    Game.save.settings.padModeAsked = true;
-  });
-  await unavailable(page);
-}
-
 async function roundTrip(browser, dir) {
   const page = await titlePage(browser, true, 'en');
   await unavailable(page);
-  await startTown(page);
+  await enterTown(page);
+  await unavailable(page);
   await page.locator('#agent-town-info').click();
   assert.equal(await page.locator(button).innerText(), 'Show save as text');
   await page.evaluate(() => {
@@ -108,7 +96,8 @@ async function roundTrip(browser, dir) {
 async function town(browser, mode) {
   const page = await titlePage(browser, mode, 'ko');
   assert.equal(await page.locator('#title-import').count(), mode ? 1 : 0);
-  await startTown(page);
+  await enterTown(page);
+  await unavailable(page);
   await page.locator('#town-tabs [data-tab="info"]').click();
   await page.locator('[data-act="save-export"]').waitFor();
   const show = page.locator(button);

@@ -1529,6 +1529,8 @@ const Dungeon = (() => {
     const real = Math.max(0, Math.min(amt, c.hp));
     if (src && party(src) && !party(c)) runStat(src).dealt += real;
     if (party(c)) runStat(c).taken += real;
+    // Regeneration can mask a second hit in the net HP change.
+    if (c.player && D.auto?.agent) D.auto.damage = (D.auto.damage || 0) + real;
     noteHp(c, at, c.hp); c.hp -= amt; c.hurtAt = at;
     if (logHook && (c.player || seen(c))) {
       const source = cause || (src ? hitSource(src, L('효과', 'effect')) : L('간접 피해', 'Indirect damage'));
@@ -1798,8 +1800,9 @@ const Dungeon = (() => {
       if (c.stTick % 2 === 0) {
         const at = Math.max(T.cursor, T.moveEnd);
         if (c.player || seen(c)) log(L(`${jo(nm(c), '은')} ${c.status === 'psn' ? '독' : '화상'} 데미지를 입었다.`, `${nm(c)} is hurt by its ${c.status === 'psn' ? 'poison' : 'burn'}.`), at, 'st-' + c.status);
-        if (c.player && c.status === 'psn' && D.auto?.agent) D.auto.poisonTick = true;
+        const hp0 = c.hp;
         damage(c, Math.max(1, Math.floor(pctDmg(c, 1 / 14) * (heldOf(c).orb === c.status ? ORB_STATUS_DMG : 1))), null, at, { cause: STATUS_NAMES[c.status] });
+        if (c.player && c.status === 'psn' && D.auto?.agent) D.auto.poisonDamage = hp0 - c.hp;
       }
     }
     if (--c.statusT <= 0 && c.hp > 0) {
@@ -2275,7 +2278,7 @@ const Dungeon = (() => {
     // Capture each native turn, including individual automatic steps.
     const kind = immediateFight ? 'fight' : D.auto?.kind;
     const floor = D, base = agentSafety(), automatic = !!D.auto;
-    const finish = turnHook(agentSnapshot(false), action);
+    const finish = turnHook(agentSnapshot(false), action, kind);
     missedPickup = null;
     const result = resolveAction(action);
     if (result && D && run) {
@@ -2689,6 +2692,13 @@ const Dungeon = (() => {
     }
   }
 
+  function logPickup({ id, n }, at) {
+    const name = ITEMS[id].n;
+    const detail = logHook && n > 1 ? { hint: L(`괄호 안은 방금 주운 수량입니다. (${n})은 +${n}개입니다.`,
+      `The number in parentheses is the quantity just picked up. (${n}) means +${n}.`) } : undefined;
+    log(L(`${jo(name, '을')} 주웠다.`, `Picked up ${name}.`) + (n > 1 ? ` (${n})` : ''), at, undefined, detail);
+  }
+
   function onStep(depth = 0) {
     const p = P();
     const it = itemAt(p.x, p.y);
@@ -2708,7 +2718,7 @@ const Dungeon = (() => {
       } else if (addToBag(it.id, it.n)) {
         Sound.play('pickup', T.base + 60);
         removeFloorItem(it);
-        log(L(`${jo(ITEMS[it.id].n, '을')} 주웠다.`, `Picked up ${ITEMS[it.id].n}.`) + (it.n > 1 ? ` (${it.n})` : ''), T.base + 60);
+        logPickup(it, T.base + 60);
       } else {
         if (agentMode() && !D.ignore.has(idx(p.x, p.y))) missedPickup = it;
         if (!(D.fullSkip ??= new Set()).has(idx(p.x, p.y))) {
@@ -2806,7 +2816,10 @@ const Dungeon = (() => {
       if (e.thief && !D.dead && e.hp > 0 && (e.x !== ex || e.y !== ey)) { e.moveOnly = true; enemyAct(e); e.moveOnly = false; }
       if (visibleBefore && seen(e) && e.hp > 0) {
         if (ex !== e.x || ey !== e.y) log(`${nm(e)} (${ex},${ey}) → (${e.x},${e.y})`, T.base);
-        else if (LOG[LOG.length - 1] === logStart) log(L(`${nm(e)} 대기`, `${nm(e)} waited`), T.base);
+        else if (LOG[LOG.length - 1] === logStart) {
+          const asleep = e.status === 'slp' && hostileTo(p, e);
+          log(asleep ? L(`${jo(nm(e), '은')} 잠들어 있다.`, `${nm(e)} is asleep.`) : L(`${nm(e)} 대기`, `${nm(e)} waited`), T.base);
+        }
       }
       statusTick(e);
       const es = (abVal(e, 'speedy') || 0) + (heldOf(e).speedy || 0);   // 선제공격손톱: 동료(지닌 포켓몬)도
@@ -3109,7 +3122,11 @@ const Dungeon = (() => {
         if (pa.harvest && Math.random() < 0.5) { addToBag(b.id); abLog(p, L(`${jo(it.n, '이')} 다시 열렸다!`, `${it.n} grew back!`), at); }
         break;
       }
-      case 'food': setFace('Happy', 1500); p.belly = Math.min(100, p.belly + it.v * (abilityOf(p).gluttony ? 1.5 : 1)); log(L('배가 불러졌다!', 'Your belly is full!'), at); break;
+      case 'food':
+        setFace('Happy', 1500);
+        p.belly = Math.min(100, p.belly + it.v * (abilityOf(p).gluttony ? 1.5 : 1));
+        log(L('배가 불러졌다!', 'Your belly is full!'), at, undefined, logHook && b.id === 'apple' ? { hint: AgentCore.itemHint(it.use, b.id) } : undefined);
+        break;
       case 'cureOne':
         if (p.status === it.st) { p.status = null; log(L(`${STATUS_NAMES[it.st]} 상태가 나았다!`, `${STATUS_NAMES[it.st]} was cured!`), at); } else log(L('하지만 효과가 없었다...', 'But it had no effect...'), at);
         break;
@@ -3205,6 +3222,10 @@ const Dungeon = (() => {
   function footMenu() {
     const it = footItem(); if (!it) return openBag();
     const I = ITEMS[it.id];
+    // Filter the text-mode choices without renumbering the underlying slots.
+    const swaps = run.bag.flatMap((b, slot) => agentMode() && b.id === it.id ? [] : [{
+      label: `${ITEMS[b.id].icon} ${esc(ITEMS[b.id].n)}${b.n > 1 ? ' ×' + b.n : ''}`, fn: () => act({ t: 'foot', mode: 'swap', slot }),
+    }]);
     UI.open({
       title: `👣 ${L('발밑', 'Underfoot')}: ${I.icon} ${esc(I.n)}${it.n > 1 ? ' ×' + it.n : ''}`, html: `<p>${esc(itemDescription(I))}</p>`,
       choices: [
@@ -3214,9 +3235,9 @@ const Dungeon = (() => {
         ...(ALLY_USES.includes(I.use) && liveAllies().length ? [{ label: L('🤝 동료에게 쓴다', '🤝 Use on a teammate'), fn: () => footAllyPick(I, footMenu) }] : []),
         ...(it.id === 'reviver' && downAllies().length ? [{ label: L('🌰 쓰러진 동료를 되살린다', '🌰 Revive a fainted teammate'), fn: () => UI.open({ title: L('🌰 부활씨 — 누구를 되살릴까?', '🌰 Reviver Seed — revive whom?'), choices: [...downAllies().map(a => ({ label: esc(nm(a)), fn: () => act({ t: 'foot', mode: 'revive', ally: run.party.indexOf(a) }) })), { label: L('돌아간다', 'Back'), fn: footMenu }], cancel: footMenu }) }] : []),
         { label: L('줍는다', 'Pick up'), disabled: run.bag.length >= bagMax() && !(I.stack && run.bag.some(b => b.id === it.id)), fn: () => act({ t: 'foot', mode: 'pick' }) },
-        { label: L('가방의 아이템과 바꾼다', 'Swap with a bag item'), disabled: !run.bag.length, fn: () => UI.open({
+        { label: L('가방의 아이템과 바꾼다', 'Swap with a bag item'), disabled: !swaps.length, fn: () => UI.open({
           title: L(`무엇과 바꿀까? (${esc(I.n)})`, `Swap with what? (${esc(I.n)})`), wide: true,
-          choices: run.bag.map((b, i) => ({ label: `${ITEMS[b.id].icon} ${esc(ITEMS[b.id].n)}${b.n > 1 ? ' ×' + b.n : ''}`, fn: () => act({ t: 'foot', mode: 'swap', slot: i }) })),
+          choices: swaps,
           cancel: footMenu,
         }) },
         { label: L('던진다', 'Throw'), fn: () => act({ t: 'foot', mode: 'throw' }) },
@@ -3237,7 +3258,7 @@ const Dungeon = (() => {
     if (mode === 'pick') {
       if (!addToBag(it.id, it.n)) { log(L('가방이 가득 찼다.', 'The bag is full.'), now()); return false; }
       removeFloorItem(it);
-      Sound.play('pickup', T.base); log(L(`${jo(I.n, '을')} 주웠다.`, `Picked up ${I.n}.`) + (it.n > 1 ? ` (${it.n})` : ''), T.base);
+      Sound.play('pickup', T.base); logPickup(it, T.base);
       return true;
     }
     if (mode === 'swap') {
@@ -3465,12 +3486,15 @@ const Dungeon = (() => {
     if (!a) return;
     if (a.agent && ruleStop(checkAuto(a.kind, true))) return;
     const chip = D.wxChip || 0; D.wxChip = 0;   // 모래바람 데미지는 '공격을 받았다'로 치지 않는다 (HP가 위험해지면 멈춘다)
-    if ((p.hp + chip < a.hp || (chip && p.hp <= p.maxhp * DANGER_HP)) && a.kind !== 'fight') {
-      if (a.poisonTick && !hostilesVisible().length) stopAuto(L('독으로 HP가 줄었다. 보이는 적은 없다.', 'Poison drained HP. No visible enemies.'));
+    // Only discount Poison if it accounts for all damage beyond weather.
+    const poisonOnly = a.agent && a.poisonDamage > 0 && a.damage === a.poisonDamage + chip && p.hp + a.damage >= a.hp;
+    const lostHp = p.hp + chip < a.hp && !(poisonOnly && rules.ignorePoisonDamage.enabled);
+    if ((lostHp || (chip && p.hp <= p.maxhp * DANGER_HP)) && a.kind !== 'fight') {
+      if (poisonOnly && !hostilesVisible().length) stopAuto(L('독으로 HP가 줄었다. 보이는 적은 없다.', 'Poison drained HP. No visible enemies.'));
       else stopAuto(p.belly <= 0 ? L('배가 고파서 HP가 줄고 있다! 무언가 먹어야 한다.', 'Hunger is draining HP! Eat something.') : L('공격을 받았다!', 'You were attacked!'));
       return;
     }
-    if (a.poisonTick) a.poisonTick = false;
+    if (a.agent) a.damage = a.poisonDamage = 0;
     a.hp = p.hp;
     if (++a.n > 800) { stopAuto(); return; }
     if (a.kind === 'fight') { autoFight(); D.auto = null; return; }
@@ -5174,7 +5198,7 @@ const Dungeon = (() => {
       }),
       bag: run.bag.map((b, i) => {
         const it = ITEMS[b.id] || { n: String(b.id) };
-        return { slot: i, id: b.id, name: it.n, n: b.n || 1, value: AgentCore.itemValue(it), desc: itemDescription(it) || '', use: it.use && it.use !== 'none' ? it.use : null, throwable: !!it.throw, held: !!it.held, holdBlock: it.held ? heldBlockReason(p.baseAbility ?? p.ability, b.id) || null : null };
+        return { slot: i, id: b.id, name: it.n, n: b.n || 1, stack: !!it.stack, value: AgentCore.itemValue(it), desc: itemDescription(it) || '', use: it.use && it.use !== 'none' ? it.use : null, throwable: !!it.throw, held: !!it.held, holdBlock: it.held ? heldBlockReason(p.baseAbility ?? p.ability, b.id) || null : null };
       }),
       bagMax: bagMax(),
       settings: { noBumpAttack: !!Game.save.settings.noBumpAttack },

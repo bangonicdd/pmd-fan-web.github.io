@@ -96,6 +96,74 @@ async function history(browser) {
   console.log('New events, multi-turn and keyboard boundaries, floor dividers and expanded histories passed');
 }
 
+async function manualHistory(browser) {
+  const page = await guest(browser, true, 'en');
+  const full = page.locator('#agent-full-log');
+  const signal = page.locator('.agent-signal');
+  const retained = () => full.locator('pre').filter({ hasText: 'first marker' }).waitFor();
+  await page.evaluate(() => { setup(); act('wait', { why: 'first marker' }); });
+  await signal.filter({ hasText: 'Turn 1 complete' }).waitFor();
+  await full.locator('summary').click();
+  await retained();
+  await page.keyboard.press('b');
+  await signal.filter({ hasText: 'Waiting for a dialog choice' }).waitFor();
+  await retained();
+  await page.keyboard.press('Escape');
+  await signal.filter({ hasText: 'Turn 1 complete' }).waitFor();
+  assert.equal(await page.evaluate(() => act('move', { dir: 8 }).ok), false);
+  await retained();
+  assert.equal(await page.evaluate(() => act('face', { dir: 4 }).ok), true);
+  await retained();
+  assert.equal(await page.evaluate(() => state().turn), 1);
+
+  await page.keyboard.press('d');
+  await signal.filter({ hasText: 'Turn 2 complete' }).waitFor();
+  assert.equal(await full.evaluate(box => box.open), false);
+  assert.equal(await full.locator('pre').count(), 0);
+  await full.locator('summary').click();
+  await retained();
+  assert.match(await full.innerText(), /\[Turn 2\].*Move east/);
+  await page.getByRole('button', { name: 'Wait one turn', exact: true }).click();
+  await signal.filter({ hasText: 'Turn 3 complete' }).waitFor();
+  assert.equal(await full.evaluate(box => box.open), false);
+  assert.doesNotMatch(await page.evaluate(() => AgentMode.text()), /first marker/);
+  await full.locator('summary').click();
+  await retained();
+  assert.match(await full.innerText(), /\[Turn 2\].*Move east[\s\S]*\[Turn 3\].*Wait/);
+  // Fight resolves immediately without leaving an automatic sequence active.
+  assert.equal(await page.evaluate(() => {
+    setup();
+    Object.assign(enemy(1, 0), { hp: 100, maxhp: 100, skipTurn: 1 });
+    return act('fight').ok;
+  }), true);
+  await signal.filter({ hasText: 'Turn 4 complete' }).waitFor();
+  await retained();
+  assert.equal(await full.evaluate(box => box.open), true);
+  await page.close();
+  console.log('Full run log stayed open across free actions and collapsed after a keyboard step and panel Wait');
+}
+
+async function readyHp(browser) {
+  const page = await guest(browser, true, 'en');
+  const signal = page.locator('.agent-signal');
+  await page.evaluate(() => {
+    setup(11, 39);
+    // Fix only the amount of the next hit. The keyboard, damage and turn
+    // completion paths all run through the game.
+    const d = Dungeon.floor, hit = calcHit;
+    d.delayed.push({ user: enemy(3, 0, true), t: d.player, at: d.turn + 1, move: DATA.moves[33] });
+    calcHit = () => { calcHit = hit; return { hit: true, dmg: 10, eff: 1 }; };
+    AgentView.refresh();
+  });
+  assert.match(await signal.innerText(), /HP 11\/39/);
+  await page.keyboard.press('x');
+  await signal.filter({ hasText: 'Turn 1 complete' }).waitFor();
+  assert.equal(await page.evaluate(() => state().me.hp), 1);
+  assert.match(await signal.ariaSnapshot(), /Turn 1 complete, waiting for input · HP 1\/39/);
+  await page.close();
+  console.log('The first ready signal after keyboard damage includes HP 1/39');
+}
+
 async function timing(browser) {
   // Isolate the turn-completion notification. The old periodic refresh
   // would otherwise let this test pass even if the notification were lost.
@@ -144,6 +212,6 @@ async function timing(browser) {
 
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
-  try { await shortcuts(browser); await history(browser); await timing(browser); }
+  try { await shortcuts(browser); await history(browser); await manualHistory(browser); await readyHp(browser); await timing(browser); }
   finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

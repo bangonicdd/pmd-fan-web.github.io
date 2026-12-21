@@ -74,7 +74,9 @@ async function test(browser, lang) {
   }), [[0, 1], [0, 0]]);
   await run(() => { layout(); enemy(3, -1); });
   await nearby.filter({ hasText: en ? 'Off your attack line · You can hit now' : '내 공격 직선 밖 · 내가 지금 공격 가능' }).waitFor();
-  assert.match(await nearby.innerText(), en ? /Bubble.*3 tiles.*clear sight/ : /거품.*3칸/);
+  const hint = await nearby.innerText();
+  assert.match(hint, en ? /Some area moves.*off-line targets within 3 tiles with clear sight/ : /일부 범위 기술.*시야.*직선 밖.*3칸/);
+  assert.doesNotMatch(hint, /Bubble|거품/);
   assert.deepEqual(await run(() => {
     const d = Dungeon.floor, hit = () => state().moves[3].targets.length;
     const clear = hit();
@@ -84,6 +86,9 @@ async function test(browser, lang) {
     d.mons[0].x++;
     return [clear, blocked, hit()];
   }), [1, 0, 0]);
+  await run(() => { const d = layout(); d.player.moves = []; enemy(3, -1); AgentView.refresh(); });
+  assert.match(await nearby.innerText(), en ? /Off your attack line.*\nSome area moves/ : /내 공격 직선 밖.*\n일부 범위 기술/);
+  assert.doesNotMatch(await nearby.innerText(), /You can hit now|내가 지금 공격 가능|Bubble|거품/);
 
   await run(() => { const d = layout(); enemy(3, 0); d.tiles[cell(1, 0)] = 0; });
   await nearby.filter({ hasText: en ? /move blocked by a wall, throw blocked by a wall/ : /기술 벽에 막힘, 던지기 벽에 막힘/ }).waitFor();

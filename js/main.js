@@ -1094,9 +1094,12 @@ const Game = (() => {
     if (r <= st.seen) return masterStarUp(st, stars);   // 마스터 별만 올랐다
     const from = st.seen, parts = [];
     st.seen = r;
-    for (const g of RANKS.slice(from + 1, r + 1).map(x => x[3]).filter(Boolean)) {
+    for (const [rank, , , g] of RANKS.slice(from + 1, r + 1)) {
+      if (!g) continue;
+      const start = parts.length;
       for (const [id, n] of g.items) if (ITEMS[id]) { storeKeep(id, n); parts.push(`${ITEMS[id].icon} <b>${esc(ITEMS[id].n)}</b>${n > 1 ? ' ×' + n : ''}`); }
       if (g.money) save.money += g.money;
+      UI.onAgentReward?.('promotion', [L('승급 선물', 'Promotion gift'), rank, g.money && `₽${g.money}`, ...parts.slice(start)].filter(Boolean).join(' · '));
     }
     const money = RANKS.slice(from + 1, r + 1).reduce((a, x) => a + ((x[3] && x[3].money) || 0), 0);
     persist(); renderTown();
@@ -1117,6 +1120,7 @@ const Game = (() => {
     st.seenStar = stars;
     const parts = [];
     for (const [id, k] of MASTER_STAR_GIFT) if (ITEMS[id]) { storeKeep(id, k * n); parts.push(`${ITEMS[id].icon} <b>${esc(ITEMS[id].n)}</b>${k * n > 1 ? ' ×' + k * n : ''}`); }
+    UI.onAgentReward?.('promotion', [L('승급 선물', 'Promotion gift'), L(`마스터 ★${stars}`, `Master ★${stars}`), ...parts].join(' · '));
     persist(); renderTown();
     const r = RANKS.length - 1, next = RANKS[r][2] + (stars + 1) * MASTER_STAR_PTS - st.pts;
     markEvent('masterstar');
@@ -1246,7 +1250,7 @@ const Game = (() => {
     el.innerHTML = tab === null ? '' : hostBar(tab) + ({ dungeon: tabDungeon, mission: tabMission, shop: tabShop, exchange: tabExchange, storage: tabStorage, bag: tabBag, char: tabChar, mons: tabMons, dex: Dex.render, ach: Progress.renderAch, info: tabInfo })[tab]();
     if (pageList) AgentView.pageTown(el, tab);
     if (tab === 'dex') Dex.wire(el);
-    if (focus) AgentTown.restoreFocus(el, focus);
+    if (window.AGENT_MODE) AgentTown.restoreFocus(el, focus);
     if (sameTab) { el.querySelectorAll('.store-list').forEach((e, i) => { if (keepLists[i]) e.scrollTop = keepLists[i]; }); if (Math.abs(window.scrollY - keepY) > 1) window.scrollTo(0, keepY); }
     if (!sameTab) el.style.paddingBottom = '';
     if (scrollAnchor) {   // 맨 아래 근처라 더 내려갈 자리가 없으면 아래쪽에 잠깐 여백을 둔다 (탭을 바꾸면 없어진다)
@@ -3659,6 +3663,7 @@ const Game = (() => {
       UI.open({
         title: L('눈앞이 캄캄해졌다...', 'Everything went dark...'),
         html: `<div class="center">${portraitImg(r.p.sp, 'portrait big', 'Pain', r.p.shiny)}</div>
+          ${window.AGENT_MODE ? AgentTown.faintBags(r) : ''}
           <p>${L(`<b>구조를 요청</b>할 수 있습니다. ${Online.loggedIn() ? '<b>구조 게시판</b>에 올리면 다른 탐험대가 구하러 오고, <b>친구에게만</b> 부탁하면 SOS 코드가 나옵니다' : '요청하면 SOS 코드가 나오고'}. 구조될 때까지 아이템과 돈을 잃지 않고 기다립니다.
           기다리는 동안에도 다른 던전은 탐험할 수 있어요.`, `You can <b>request a rescue</b>. ${Online.loggedIn() ? 'Post to the <b>rescue board</b> and other teams come to help, or ask <b>friends only</b> to get an SOS code' : 'Requesting gives you an SOS code'}. You wait without losing items or money until rescued.
           You can explore other dungeons while waiting.`)}</p>${window.AGENT_MODE ? faintWarning(r.p) : ''}`,

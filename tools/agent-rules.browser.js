@@ -103,6 +103,27 @@ async function test(browser) {
   assert.equal(await run(() => state().me.status), 'cnf');
   console.log('HP boundaries, Explore switch, Confusion and explicit Fight passed');
 
+  // Fight's editable HP switch is off. The Poison option cannot relax the
+  // native cutoff on an explicit fight or an exploration that would fight.
+  await edit({ ignorePoisonDamage: { enabled: true } });
+  for (const command of ['fight', 'explore']) {
+    const start = await run(() => {
+      const t = setup(29, 100);
+      Object.assign(Dungeon.floor.player, { status: 'psn', statusT: 15, stTick: 0 });
+      Object.assign(enemy(1, 0), { hp: 100, maxhp: 100, skipTurn: 1 });
+      return t;
+    });
+    assert.equal(await has(command), false);
+    assert.match(await page.evaluate(t => act(t).why, command), /below 30% HP/);
+    assert.equal(await turn(), start);
+    await run(() => { Dungeon.floor.player.hp = 30; });
+    assert.equal(await has(command), true);
+    assert.equal(await page.evaluate(t => act(t).ok, command), true);
+    await idle();
+    assert.equal(await turn(), start + 1);
+  }
+  console.log('Ignore Poison damage preserves the 29% and 30% combat boundary');
+
   const sleep = await run(() => { const t = setup(); enemy(3, 1, true); return t; });
   assert.match(await run(() => act('explore').why), /next step/);
   assert.equal(await turn(), sleep);
@@ -232,7 +253,10 @@ async function test(browser) {
 
   const ko = await guest(browser, true, 'ko');
   await ko.getByRole('button', { name: '자동 행동 규칙' }).click();
+  await ko.getByRole('checkbox', { name: '독 피해 무시' }).check();
+  assert.equal(await ko.evaluate(() => state().automation.draft.ignorePoisonDamage.enabled), true);
   await ko.getByRole('button', { name: '취소', exact: true }).click();
+  assert.equal(await ko.evaluate(() => state().automation.rules.ignorePoisonDamage.enabled), false);
   assert.deepEqual(await ko.evaluate(() => {
     const before = state().automation.rules;
     act('rules');

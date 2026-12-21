@@ -22,6 +22,18 @@ const AgentTown = (() => {
   }
   const imported = () => loadedSave === Game.save && document.querySelector('#title-screen.active') ? loadedSummary : null;
 
+  const groupedBag = bag => AgentCore.groupItems(bag).map(({ id, n, slots }) => ({ id, name: ITEMS[id].n, n, slots }));
+  const itemText = b => b.name + AgentCore.bagCount(b, ITEMS[b.id].stack);
+  const bagText = items => items.map(itemText).join(' · ') || L('비어 있음', 'Empty');
+
+  // The rescue decision takes place in Town, before the run has been saved as an SOS.
+  function faintBags(run) {
+    const s = Game.save;
+    const line = (label, lv, bag) => `<p><b>${label} · Lv${esc(lv)}</b> · ${L('가방', 'Bag')} ${bag.length}/${esc(bagMax())} · ${esc(bagText(groupedBag(bag)))}</p>`;
+    return line(L('쓰러졌을 때', 'Fainted run'), run.p.lv, run.bag) +
+      line(L('마을', 'Town'), s.roster[s.current].lv, s.bag);
+  }
+
   function snapshot() {
     const s = Game.save;
     if (!s || !document.querySelector('#town-screen.active')) return null;
@@ -36,7 +48,7 @@ const AgentTown = (() => {
     return {
       tabs, blocked: UI.isOpen(), money: s.money, slots: s.bag.length, capacity: bagMax(),
       rescueNotice: s.sos ? AgentRescue.notice(s.sos) : null,
-      bag: AgentCore.groupItems(s.bag).map(({ id, n, slots }) => ({ id, name: ITEMS[id].n, n, slots })),
+      bag: groupedBag(s.bag),
       missions: s.missions.accepted.map(m => ({
         dungeon: dungeonById(m.dungeon).n, floor: m.floor, objective: AgentCore.plain(Game.missionText(m)),
       })),
@@ -48,11 +60,10 @@ const AgentTown = (() => {
       const action = esc(JSON.stringify({ t: 'town', tab: t.tab }));
       return `<button type="button" id="${esc(t.id)}" data-agent-act="${action}"${t.active ? ' aria-current="page"' : ''}${town.blocked || t.disabled ? ' disabled' : ''}>${esc(t.label)}</button>`;
     });
-    const bag = town.bag.map(b => `${b.name} ×${b.n}`).join(' · ');
     const missions = town.missions.map(m => `<li>${esc(m.objective)}</li>`).join('');
     return `<nav>${buttons.join(' ')}</nav>
       ${town.rescueNotice ? `<p>${esc(town.rescueNotice)}</p>` : ''}
-      <p>₽${esc(town.money)} · ${L('가방', 'Bag')} ${town.slots}/${esc(town.capacity)}<br>${esc(bag || L('비어 있음', 'Empty'))}</p>
+      <p>₽${esc(town.money)} · ${L('가방', 'Bag')} ${town.slots}/${esc(town.capacity)}<br>${esc(bagText(town.bag))}</p>
       <h3>${L('진행 중인 임무', 'Active missions')}</h3><ul>${missions || `<li>${L('없음', 'None')}</li>`}</ul>`;
   }
 
@@ -107,17 +118,24 @@ const AgentTown = (() => {
     };
   }
 
-  // Restore the native control after a transaction rebuilds the tab. An
-  // exhausted item may have disappeared or its button may now be disabled.
+  // Bag and buyback actions use indices. Preserve each row's identity before
+  // a transaction can leave an unrelated item at the same index.
+  const rowItems = new WeakMap();
   function restoreFocus(root, previous) {
+    for (const b of root.querySelectorAll('[data-act=deposit], [data-act=discard], [data-act=sell], [data-act=buyback]')) {
+      const rows = b.dataset.act === 'buyback' ? Game.save.soldLog : Game.save.bag;
+      rowItems.set(b, rows[b.dataset.arg]);
+    }
+    if (!previous) return;
     const { act, arg, page, dexitem } = previous.dataset;
     const controls = [...root.querySelectorAll('button:enabled, select:enabled')].filter(b => b.getClientRects().length);
     const match = controls.find(b =>
-      (act && b.dataset.act === act && b.dataset.arg === arg) ||
+      (act && b.dataset.act === act && (rowItems.has(previous) ? rowItems.get(b) === rowItems.get(previous) : b.dataset.arg === arg)) ||
       (page && b.dataset.page === page) || (dexitem && b.dataset.dexitem === dexitem) ||
       (previous.id && b.id === previous.id) ||
       (previous.matches('.store-filter, .mission-sort') && b.className === previous.className));
-    const fallback = controls.find(b => page ? b.dataset.page : act && b.dataset.act === act);
+    // Only paging controls can safely hand focus to their counterpart.
+    const fallback = page && controls.find(b => b.dataset.page);
     (match || fallback || document.querySelector('#town-tabs .on'))?.focus({ preventScroll: true });
   }
 
@@ -148,7 +166,7 @@ const AgentTown = (() => {
       changes.push(`${L('가방', 'Bag')} ${town.slots}/${town.capacity}`);
     const counts = new Map(before.bag.map(item => [item.id, item.n]));
     for (const item of town.bag) {
-      if (counts.get(item.id) !== item.n) changes.push(`${item.name} ×${item.n}`);
+      if (counts.get(item.id) !== item.n) changes.push(itemText(item));
       counts.delete(item.id);
     }
     for (const id of counts.keys()) changes.push(`${ITEMS[id].n} ×0`);
@@ -214,5 +232,5 @@ const AgentTown = (() => {
     update(counter(UI.top()), String(act.n));
     return { ok: true, why: L(`수량 변경 · ${act.n}${q.unit}`, `Quantity set · ${act.n} ${q.unit}`) };
   }
-  return { rememberImport, checkImport, imported, snapshot, townHtml, restoreFocus, announce, starterPicker, attachQuantity, quantityHtml, afterRender, perform };
+  return { rememberImport, checkImport, imported, snapshot, townHtml, faintBags, restoreFocus, announce, starterPicker, attachQuantity, quantityHtml, afterRender, perform };
 })();

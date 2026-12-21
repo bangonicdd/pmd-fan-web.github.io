@@ -130,8 +130,8 @@ const AgentCore = (() => {
     add(foes.length ? `${tr('적', 'Enemies')} ${foes.length}:` : tr('보이는 적: 없음', 'No visible enemies'));
     foes.forEach(m => add(`  E${m.id} ${monLine(m, info[m.id])}`, m));
     if (s.mons.some(m => m.hostile && !(m.aligned ?? m.inLine) && m.dist <= 3))
-      add(tr('거품 같은 범위 기술은 시야가 트여 있으면 직선 밖의 적도 3칸까지 맞힐 수 있습니다.',
-        'Area moves like Bubble can hit off-line targets within 3 tiles with clear sight.'));
+      add(tr('일부 범위 기술은 시야가 트여 있으면 직선 밖의 적도 3칸까지 맞힐 수 있습니다.',
+        'Some area moves can reach off-line targets within 3 tiles with clear sight.'));
     const allies = s.mons.filter(m => m.ally), npcs = s.mons.filter(m => m.npc);
     if (allies.length) add(`${tr('동료', 'Allies')}: ${allies.map(m => `${m.name} (${m.x},${m.y}) ${relText(m.dx, m.dy)}, ${hpText(m)}`).join(' · ')}`);
     if (npcs.length) add(`${tr('말 걸 상대', 'NPCs')}: ${npcs.map(m => `${m.name}${m.rescue ? tr(' (구조 대상)', ' (rescue target)') : m.shop ? tr(' (상점)', ' (shop)') : ''} (${m.x},${m.y}) ${distance(m)}`).join(' · ')}`);
@@ -156,7 +156,14 @@ const AgentCore = (() => {
     return [...groups.values()];
   }
 
-  function itemHint(use) {
+  function bagCount(item, stack = item.stack) {
+    const slots = item.slots || 1;
+    return ` ×${item.n}` + (stack ? tr(` (${slots}칸)`, ` (${slots} ${slots === 1 ? 'slot' : 'slots'})`) : '');
+  }
+
+  function itemHint(use, id) {
+    if (id === 'apple') return tr('사과는 보통 배고픔을 최대 50 채우며 최댓값을 넘지 않습니다. 30/100에서 먹으면 80/100이 됩니다. 먹보 특성이 있으면 최대 75를 채웁니다.',
+      'An Apple normally restores up to 50 Belly, capped at the maximum. At 30/100, “Your belly is full!” means 80/100. With Gluttony it restores up to 75.');
     if (use === 'escape') return tr('가방을 유지한 채 던전에서 탈출한다. 탈출하기 전에 적이 행동할 수 있다.',
       'Escape the dungeon and keep your bag. Enemies can act before you escape.');
     if (use === 'blast') return tr('사용하면 바라보는 방향으로 1칸 앞의 적에게 고정 피해 60을 준다(대각선 포함). 습기로 막을 수 있다. 던지면 폭발하지 않는다.',
@@ -244,7 +251,7 @@ const AgentCore = (() => {
     }
     for (const b of bag) {
       const suffix = bag.some(other => other !== b && other.name === b.name && other.id !== b.id) ? ` [${b.id}]` : '';
-      const nm = `${b.name}${suffix}${b.n > 1 ? ` ×${b.n}` : ''}`;
+      const nm = b.name + suffix + (b.n > 1 || b.stack ? bagCount(b) : '');
       const useBlock = me.status === 'slp' ? tr('잠들어 있음', 'Asleep') : '';
       const use = `${tr('사용', 'Use')}: ${nm}`;
       if (b.use === 'ppOne') s.moves.forEach(m => add(items, `${use} → ${m.name} PP ${m.pp}/${m.max}`, { t: 'use', slot: b.slot, move: m.slot }, useBlock));
@@ -262,7 +269,7 @@ const AgentCore = (() => {
       for (const drop of b.drops || [b]) {
         const amount = b.slots > 1 ? tr(` 중 ${drop.n}개`, ` (drop ${drop.n})`) : '';
         add(items, `${tr('내려놓기', 'Drop')}: ${nm}${amount}`, { t: 'drop', slot: drop.slot }, footBlock);
-        if (foot) {
+        if (foot && (foot.id == null || b.id !== foot.id)) {
           const give = b.name + suffix + (drop.n > 1 ? ` ×${drop.n}` : '');
           const take = foot.name + (foot.n > 1 ? ` ×${foot.n}` : '');
           add(underfoot, tr(`${give} 내려놓고 ${take} 줍기`, `Swap ${give} for ${take}`),
@@ -304,6 +311,7 @@ const AgentCore = (() => {
   const ruleInfo = {
     hp: { label: tr('HP 비율 이하 (%)', 'HP at or below (%)'), min: 0, max: 100, value: 40 },
     status: { label: tr('상태이상 (마비와 독 제외)', 'Status condition (except Paralysis and Poison)') },
+    ignorePoisonDamage: { label: tr('독 피해 무시', 'Ignore Poison damage'), actions: ['explore', 'travel', 'rest'] },
     forced: { label: tr('모으기 또는 난동 중', 'Charging or rampaging') },
     sleeper: { label: tr('잠든 적과의 거리 이하 (대각선 포함, 탐색 다음 칸도 확인)', 'Sleeper within tiles (including diagonals and the next exploration step)'), min: 1, max: 99, value: 2 },
     exploreFight: { label: tr('자동 탐색이 전투로 전환될 때', 'Explore would start a fight'), actions: ['explore'] },
@@ -316,6 +324,7 @@ const AgentCore = (() => {
   };
   function defaultRules() {
     return Object.fromEntries(Object.entries(ruleInfo).map(([id, info]) => {
+      if (id === 'ignorePoisonDamage') return [id, { enabled: false }];
       const rule = { enabled: id !== 'exploreFight', response: 'stop' };
       if (info.value != null) rule.value = info.value;
       if (id === 'hp' || id === 'fullBag') rule.actions = Object.fromEntries((info.actions || automatic).map(k => [k, true]));
@@ -473,13 +482,13 @@ const AgentCore = (() => {
   }
 
   // ── 로그 ── entries: { text, turn, floor, n } (n은 전체에서 몇 번째인지). mark 번호부터가 '마지막 입력 이후'
-  function logLines(entries, mark) {
+  function logLines(entries, mark, format = line => line) {
     const out = [];
     let floor = null, marked = false;
     for (const e of entries) {
-      if (e.newMap || e.floor !== floor) { out.push(`──── ${floorText(e.floor)} ────`); floor = e.floor; }
-      if (!marked && mark != null && e.n >= mark) { out.push(tr('▼ 마지막 입력 이후', '▼ Since last input')); marked = true; }
-      out.push(`[${tr('턴', 'Turn')} ${e.turn}] ${e.text}`);
+      if (e.newMap || e.floor !== floor) { out.push(format(`──── ${floorText(e.floor)} ────`)); floor = e.floor; }
+      if (!marked && mark != null && e.n >= mark) { out.push(format(tr('▼ 마지막 입력 이후', '▼ Since last input'))); marked = true; }
+      out.push(format(`[${tr('턴', 'Turn')} ${e.turn}] ${e.text}`, e.hint));
     }
     return out;
   }
@@ -523,7 +532,7 @@ const AgentCore = (() => {
     return { ...s, actions: (acts || actions(s)).filter(a => !a.disabled).map(a => ({ label: a.label, act: a.act })) };
   }
 
-  return { accountText, autoName, groupItems, itemHint, itemValue, swapSlot, DIR_NAMES, DIR_ARROWS, defaultRules, describeRules, editRules, matches, reasons, autoDecision, dirName, relText, statusLines, mapLines, stairsLine, nearbyLines, monLine, actions, safetyStop, autoBlock, bundleTitle, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
+  return { accountText, autoName, groupItems, bagCount, itemHint, itemValue, swapSlot, DIR_NAMES, DIR_ARROWS, defaultRules, describeRules, editRules, matches, reasons, autoDecision, dirName, relText, statusLines, mapLines, stairsLine, nearbyLines, monLine, actions, safetyStop, autoBlock, bundleTitle, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = AgentCore;

@@ -33,6 +33,8 @@ async function continuity(browser) {
   assert.deepEqual(await run(() => [state().turn, state().stairs.here, state().me.x]), [3, true, 12]);
   await run(() => act('choose', { i: 0 }));
   await page.waitForFunction(() => state().floor === 2 && state().idle);
+  assert.equal(await log.evaluate(box => box.open), false, 'the manual step closed the full log');
+  await log.locator('summary').click();
   await log.filter({ hasText: '──── 2층' }).waitFor();
   assert.match(await log.innerText(), /──── 1층[\s\S]*──── 2층[\s\S]*▼ 마지막 입력 이후[\s\S]*새 지도/);
   // Regenerate the same floor using the native entry point. If the new

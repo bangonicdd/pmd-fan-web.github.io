@@ -345,6 +345,33 @@ test('group by item ID, keep whole-slot drop sizes and distinct PP targets', () 
   assert.deepEqual(acts.filter(a => a.act.t === 'use').map(a => a.act.move), [0, 1]);
 });
 
+test('grouped bag counts mark catalog stacks, including the last unit and multiple slots', () => {
+  const s = snap({ bag: [
+    { slot: 0, id: 'gravel', name: '자갈', n: 1, stack: true, throwable: true },
+    { slot: 1, id: 'thorn', name: '쇠가시', n: 4, stack: true, throwable: true },
+    { slot: 2, id: 'thorn', name: '쇠가시', n: 2, stack: true, throwable: true },
+    { slot: 3, id: 'oran', name: '오랭열매', n: 1, use: 'heal' },
+    { slot: 4, id: 'oran', name: '오랭열매', n: 1, use: 'heal' },
+  ] });
+  const actions = A.actions(s);
+  assert.deepEqual(actions.filter(a => a.act.t === 'throw').map(a => a.picker), ['던지기: 자갈 ×1 (1칸)', '던지기: 쇠가시 ×6 (2칸)']);
+  assert.equal(actions.find(a => a.act.t === 'use').label, '사용: 오랭열매 ×2');
+  assert.deepEqual(actions.filter(a => a.act.t === 'drop').map(a => a.act.slot), [0, 1, 2, 3]);
+  assert.match(A.itemHint('food', 'apple'), /50.*30\/100.*80\/100/);
+  assert.equal(A.itemHint('food', 'bigapple'), '');
+});
+
+test('underfoot excludes matching IDs across quantities, preserving other slots even with identical names', () => {
+  const s = snap({ foot: { id: 'gravel', n: 2, name: '자갈', fits: true } });
+  s.bag = [5, 1, 2].map((n, slot) => ({ slot, id: slot === 1 ? 'other' : 'gravel', name: '자갈', n, stack: true }));
+  for (const groupItems of [true, false]) {
+    const swaps = A.actions(s, { groupItems }).filter(a => a.act.t === 'swap');
+    assert.deepEqual(swaps.map(a => a.act.slot), [1]);
+  }
+  s.bag[1].id = 'gravel';
+  assert.equal(A.actions(s).some(a => a.act.t === 'swap'), false);
+});
+
 test('clear weather, EXP variants and full-map coverage appear independently of stairs', () => {
   const s = snap({ stairs: null });
   s.me.exp = { have: 14, need: 60, nextLevel: 9 };
@@ -495,6 +522,17 @@ test('HP switches use the actual command and preserve strict native combat cutof
   rules.exploreFight.enabled = true;
   assert.equal(allowed(70, 'fight', [enemy]), true);
   assert.equal(allowed(70, 'explore', [enemy]), false);
+});
+
+test('ignoring Poison damage is opt-in, without an alert response or per-action overrides', () => {
+  const defaults = A.defaultRules();
+  assert.deepEqual(defaults.ignorePoisonDamage, { enabled: false });
+  assert.deepEqual(A.describeRules().find(r => r.id === 'ignorePoisonDamage').actions, ['explore', 'travel', 'rest']);
+  const edited = A.editRules(defaults, { ignorePoisonDamage: { enabled: true } });
+  assert.deepEqual(edited.ignorePoisonDamage, { enabled: true });
+  for (const patch of [{ enabled: 1 }, { response: 'popup' }, { actions: { fight: true } }])
+    assert.equal(A.editRules(defaults, { ignorePoisonDamage: patch }), null);
+  assert.deepEqual(defaults, A.defaultRules());
 });
 
 test('nearby sleepers use Chebyshev distance and the proposed exploration tile', () => {

@@ -160,7 +160,11 @@ const Progress = (() => {
       if (a.reward.tickets) s.tickets = (s.tickets || 0) + a.reward.tickets;
       got.push(a);
     }
-    got.forEach((a, i) => setTimeout(() => { UI.toast(L(`🏆 업적 달성: ${a.n} — ${rewardText(a.reward)}${a.reward.item ? ' (창고로)' : ''}`, `🏆 Record complete: ${a.n} — ${rewardText(a.reward)}${a.reward.item ? ' (to storage)' : ''}`)); Sound.play('achieve'); }, i * 1800));
+    got.forEach((a, i) => {
+      const text = L(`🏆 업적 달성: ${a.n} — ${rewardText(a.reward)}${a.reward.item ? ' (창고로)' : ''}`, `🏆 Record complete: ${a.n} — ${rewardText(a.reward)}${a.reward.item ? ' (to storage)' : ''}`);
+      UI.onAgentReward?.('record', text);
+      setTimeout(() => { UI.toast(text, { agentRecorded: true }); Sound.play('achieve'); }, i * 1800);
+    });
     return got;
   }
 

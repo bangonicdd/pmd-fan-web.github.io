@@ -1,4 +1,4 @@
-// F79. Disposable offline guests on a controlled Beach Cave 5F.
+// Full bags, grouped inventory, swaps and item hints in disposable offline guests.
 'use strict';
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright-core');
@@ -23,6 +23,100 @@ async function floor(browser, mode = true, lang = 'en') {
   });
   await page.waitForFunction(() => Dungeon.agent.idle());
   return page;
+}
+
+async function items(browser, lang) {
+  const page = await guest(browser, true, lang);
+  const en = lang === 'en', actions = page.locator('#agent-actions');
+  const button = name => actions.getByRole('button', { name });
+  const ready = () => page.waitForFunction(() => state().idle && !!document.querySelector('#agent-actions .agent-group'));
+  const hint = async (el, pattern) => {
+    const title = await el.getAttribute('title');
+    assert.match(title, pattern);
+    assert.equal(await el.getAttribute('aria-description'), title);
+  };
+  const labels = en ? ['Iron Thorn ×4 (1 slot)', 'Gravelerock ×3 (1 slot)', 'Oran Berry ×8']
+    : ['쇠가시 ×4 (1칸)', '자갈 ×3 (1칸)', '오랭열매 ×8'];
+  await page.evaluate(() => {
+    setup();
+    Dungeon.run.bag = [{ id: 'thorn', n: 4 }, { id: 'gravel', n: 3 }, ...Array.from({ length: 8 }, () => ({ id: 'oran', n: 1 }))];
+    Game.save.bag = structuredClone(Dungeon.run.bag);
+    Dungeon.floor.items.push({ id: 'thorn', n: 2, x: 10, y: 10 });
+    AgentView.refresh();
+  });
+  for (const label of labels) assert.ok((await actions.innerText()).includes(label));
+  assert.doesNotMatch(await actions.innerText(), /×8 \(\d/);
+  assert.deepEqual(await page.evaluate(() => {
+    const s = state();
+    return [s.bag.length, s.bag.filter(i => i.stack).map(i => i.id), s.actions.filter(a => a.act.t === 'swap').map(a => a.act.slot),
+      act('swap', { slot: 0 }).ok, state().turn];
+  }), [10, ['thorn', 'gravel'], [1, 2], false, 0]);
+  await page.keyboard.press('b');
+  await actions.locator('.agent-modal').waitFor();
+  const choices = await page.evaluate(() => state().modal.choices.map(c => c.label));
+  for (const label of labels) assert.equal(choices.filter(c => c.endsWith(label)).length, 1);
+  await button(en ? /Underfoot/ : /발밑/).click();
+  await button(en ? /Swap with a bag item/ : /가방의 아이템과 바꾼다/).click();
+  assert.equal(await button(en ? /Iron Thorn/ : /쇠가시/).count(), 0);
+  await button(en ? /Gravelerock/ : /자갈/).click();
+  await ready();
+  assert.deepEqual(await page.evaluate(() => [state().foot.id, state().bag[0].n, state().bag.length]), ['gravel', 6, 9]);
+
+  await page.evaluate(() => {
+    setup();
+    Dungeon.run.bag = [{ id: 'thorn', n: 5 }, { id: 'apple', n: 1 }, { id: 'bigapple', n: 1 }];
+    Dungeon.floor.items.push({ id: 'thorn', n: 6, x: 11, y: 10 });
+    act('move', { dir: 2 });
+  });
+  await ready();
+  const pickup = en ? 'Picked up Iron Thorn. (6)' : '쇠가시를 주웠다. (6)';
+  const pickupHint = en ? /quantity just picked up.*\(6\) means \+6/ : /방금 주운 수량.*\(6\).*\+6/;
+  assert.deepEqual(await page.evaluate(line => [state().bag[0].n, state().lastBundle.lines.includes(line),
+    Dungeon._log.some(e => e.text === line)], pickup), [11, true, true]);
+  const logLine = (section, text) => page.locator(section + ' > pre [title]').filter({ hasText: text });
+  for (const section of ['#agent-bundle', '#agent-log']) await hint(logLine(section, pickup), pickupHint);
+  await page.evaluate(() => {
+    Dungeon.floor.items.push({ id: 'thorn', n: 2, x: 11, y: 10 });
+    act('pick');
+  });
+  await ready();
+  assert.equal(await page.evaluate(() => state().bag[0].n), 13);
+  await hint(logLine('#agent-log', '(2)'), /\(2\).*\+2/);
+  await page.evaluate(() => {
+    Dungeon.floor.player.belly = 30;
+    Dungeon.floor.items.push({ id: 'apple', n: 1, x: 11, y: 10 });
+    AgentView.refresh();
+  });
+  const appleHint = en ? /50 Belly.*maximum.*30\/100.*80\/100/ : /50.*최댓값.*30\/100.*80\/100/;
+  const apple = button(en ? /^Use: Apple$/ : /^사용: 사과$/);
+  await hint(apple, appleHint);
+  await hint(button(en ? /^Use Apple underfoot$/ : /^발밑의 사과 사용$/), appleHint);
+  assert.equal(await button(en ? /^Use: Big Apple$/ : /^사용: 큰사과$/).getAttribute('title'), null);
+  await apple.click();
+  await ready();
+  const food = en ? 'Your belly is full!' : '배가 불러졌다!';
+  assert.deepEqual(await page.evaluate(line => [state().me.belly, state().lastBundle.lines.includes(line),
+    Dungeon._log.some(e => e.text === line)], food), [80, true, true]);
+  await hint(logLine('#agent-bundle', food), appleHint);
+  await button(en ? /^Use Apple underfoot$/ : /^발밑의 사과 사용$/).click();
+  await ready();
+  assert.equal(await page.evaluate(() => state().me.belly), 100);
+  await page.locator('#agent-full-log summary').click();
+  await hint(logLine('#agent-full-log', pickup), pickupHint);
+  await page.evaluate(() => {
+    Dungeon.leave();
+    document.querySelector('#dungeon-screen').classList.remove('active');
+    document.querySelector('#town-screen').classList.add('active');
+    Game.setTab('bag');
+    AgentView.refresh();
+  });
+  const town = await page.locator('#agent-town').innerText();
+  for (const label of labels) assert.ok(town.includes(label));
+  assert.doesNotMatch(town, /×8 \(/);
+  await page.evaluate(() => { Game.save.bag[0].n++; AgentView.refresh(); });
+  assert.equal(await page.locator('#agent-town-updates').textContent(), en ? 'Iron Thorn ×5 (1 slot)' : '쇠가시 ×5 (1칸)');
+  await page.close();
+  console.log(lang, 'grouped stacks, underfoot swaps, pickup and Apple tooltips passed');
 }
 
 async function test(browser) {
@@ -200,5 +294,8 @@ async function test(browser) {
 
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
-  try { await test(browser); } finally { await browser.close(); }
+  try {
+    for (const lang of ['en', 'ko']) await items(browser, lang);
+    await test(browser);
+  } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

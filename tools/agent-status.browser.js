@@ -42,6 +42,129 @@ async function automatic(page, panel) {
   return results;
 }
 
+async function poisonDamage(page) {
+  const button = name => page.getByRole('button', { name, exact: true });
+  const option = page.getByRole('checkbox', { name: 'Ignore Poison damage' });
+  const prepare = scenario => page.evaluate(scenario => {
+    const turn = setup(scenario === 'hp' ? 45 : 100, 100);
+    const d = Dungeon.floor;
+    Math.random = () => 0.4;
+    d.stairs.x = 16;
+    Object.assign(d.player, { status: 'psn', statusT: 5, stTick: 0 });
+    if (scenario === 'attack') {
+      // A delayed 1 HP hit on the first Poison tick is offset by regeneration.
+      // No visible enemy can interrupt the command and hide a failed damage stop.
+      const user = Object.assign(makeCreature(7, 1), { x: 1, y: 1 });
+      d.delayed.push({ user, t: d.player, at: turn + 2, move: { ...DATA.moves[33], p: 1 } });
+    } else if (scenario === 'enemy') {
+      d.player.stTick = 1;
+      const m = enemy(2, 0, true);
+      d.visible[m.y * d.w + m.x] = 0;
+    }
+    return { turn, mark: Dungeon._log.length };
+  }, scenario);
+  const results = async start => {
+    await page.waitForFunction(turn => Dungeon.agent.idle() && Dungeon.floor.turn > turn, start.turn);
+    return page.evaluate(({ turn, mark }) => {
+      const log = Dungeon._log.slice(mark).map(e => e.text);
+      const { me, lastAuto, lastBundle } = state();
+      return { turns: Dungeon.floor.turn - turn, spent: lastAuto?.turns, hp: me.hp, lines: lastBundle.lines,
+        ticks: log.filter(line => line.startsWith(STATUS_NAMES.psn + ' →') && line.includes('damage 7')).length,
+        stopped: log.filter(line => line.includes('Poison drained HP')).length, log: log.join('\n') };
+    }, start);
+  };
+  for (const enabled of [false, true]) {
+    if (enabled) {
+      await button('Automation rules').click();
+      assert.equal(await option.isChecked(), false);
+      await option.check();
+      await button('Apply').click();
+    }
+    assert.equal(await page.evaluate(() => state().automation.rules.ignorePoisonDamage.enabled), enabled);
+    for (const command of ['explore', 'rest']) {
+      const start = await prepare('clear');
+      if (command === 'explore') await page.keyboard.press('o');
+      else await control(page, 'rest').click();
+      if (!enabled) {
+        const first = await results(start);
+        assert.deepEqual([first.turns, first.ticks, first.stopped], [2, 1, 1]);
+        assert.ok(first.hp < 100);
+        assert.equal(await page.evaluate(t => act(t).ok, command), true);
+      }
+      const outcome = await results(start);
+      assert.equal(outcome.ticks, 2);
+      assert.equal(outcome.stopped, enabled ? 0 : 2);
+      if (!enabled) assert.deepEqual([outcome.turns, outcome.spent], [4, 2]);
+      else if (command === 'explore') assert.deepEqual([outcome.turns, outcome.spent], [5, 5]);
+      else assert.equal(outcome.hp, 100);
+      if (!enabled || command === 'explore') assert.ok(outcome.hp < 100);
+    }
+    const travelStart = await prepare('clear');
+    assert.equal(await page.evaluate(() => act('stairs').ok), true);
+    if (enabled) {
+      await page.waitForFunction(() => state().modal);
+      assert.equal(await page.evaluate(() => act('cancel').ok), true);
+    }
+    const travel = await results(travelStart);
+    assert.deepEqual([travel.turns, travel.ticks, travel.stopped], enabled ? [6, 2, 0] : [2, 1, 1]);
+    for (const scenario of ['attack', 'hp', 'enemy']) {
+      const start = await prepare(scenario);
+      assert.equal(await page.evaluate(() => act('explore').ok), true);
+      const outcome = await results(start);
+      assert.deepEqual([outcome.turns, outcome.ticks], [scenario === 'enemy' ? 1 : 2, 1]);
+      if (scenario === 'attack') {
+        assert.match(outcome.lines.join(' '), /damage 1 .*Regeneration \+1 HP/);
+        assert.match(outcome.log, /You were attacked/);
+      } else if (scenario === 'hp') assert.match(outcome.log, /Auto stopped: HP 39\/100/);
+      else assert.match(outcome.log, /Auto stopped: New enemy/);
+    }
+  }
+  await button('Automation rules').click();
+  await button('Restore defaults').click();
+  assert.equal(await option.isChecked(), false);
+  await button('Apply').click();
+  assert.equal(await page.evaluate(() => state().automation.rules.ignorePoisonDamage.enabled), false);
+  await page.close();
+}
+
+async function sleepFeedback(page, en) {
+  const start = await page.evaluate(() => {
+    const turn = setup(100, 100);
+    const sleeper = Object.assign(makeCreature(833, 3), { x: 11, y: 10, moves: [], napping: true, status: 'slp', statusT: 99999 });
+    Dungeon.floor.mons.push(sleeper);
+    const hidden = enemy(10, 10, true);
+    Dungeon.floor.visible[hidden.y * Dungeon.floor.w + hidden.x] = 0;
+    return turn;
+  });
+  const wait = async scenario => {
+    await idle(page);
+    return page.evaluate(scenario => {
+      const m = Dungeon.floor.mons[0];
+      Math.random = () => scenario === 'wake' ? 0.25 : 0.4;
+      if (scenario === 'wait') m.skipTurn = 1;
+      if (scenario === 'expire') Object.assign(m, { status: 'slp', statusT: 1 });
+      const ok = act('wait').ok, { turn, lastBundle } = state();
+      return { ok, turn, log: lastBundle.lines.join(' '), status: m.status, remaining: m.statusT };
+    }, scenario);
+  };
+  const asleep = en ? /E\d+ Chewtle is asleep\./ : /E\d+ 깨물부기.*잠들어 있다\./;
+  const waited = en ? /E\d+ Chewtle waited/ : /E\d+ 깨물부기 대기/;
+  const woke = en ? /woke up!/ : /눈을 떴다!/;
+  const nap = await wait('nap');
+  assert.deepEqual([nap.ok, nap.turn, nap.remaining], [true, start + 1, 99998]);
+  assert.match(nap.log, asleep);
+  assert.doesNotMatch(nap.log, waited);
+  assert.doesNotMatch(nap.log, /Rattata|꼬렛/);
+  const wake = await wait('wake');
+  assert.match(wake.log, woke);
+  assert.doesNotMatch(wake.log, asleep);
+  assert.match((await wait('wait')).log, waited);
+  const expired = await wait('expire');
+  assert.match(expired.log, asleep);
+  assert.match(expired.log, woke);
+  assert.deepEqual([expired.turn, expired.status], [start + 4, null]);
+}
+
 async function conditions(page, lang) {
   const en = lang === 'en';
   for (const [status, match] of [
@@ -83,6 +206,7 @@ async function conditions(page, lang) {
     await idle(page);
     assert.match(await page.locator('#agent-nearby [title]').getAttribute('aria-description'), /25%/);
   }
+  await sleepFeedback(page, en);
   await page.close();
 }
 
@@ -133,8 +257,10 @@ async function stairsAndRescue(page) {
     const panel = await automatic(await guest(browser, true, 'en'), true);
     assert.deepEqual(panel, ordinary);
     console.log('Native keyboard and AI panel agree on Paralysis and Poison');
+    await poisonDamage(await guest(browser, true, 'en'));
+    console.log('Poison damage option, Explore, Rest, Travel, mixed damage and independent stops passed');
     for (const lang of ['en', 'ko']) await conditions(await guest(browser, true, lang), lang);
-    console.log('Both languages, status tooltips, player actions and same-turn enemy actions passed');
+    console.log('Both languages, status tooltips, sleep feedback, player and same-turn enemy actions passed');
     await stairsAndRescue(await guest(browser, true, 'en'));
     console.log('Keep exploring, Palafin rescue and rejected input passed');
   } finally { await browser.close(); }

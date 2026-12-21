@@ -22,6 +22,19 @@ async function titlePage(browser, mode, lang, beforeLoad) {
   return page;
 }
 
+// Start in Town without unrelated story, control setup or global gift prompts.
+async function enterTown(page) {
+  await page.evaluate(async () => {
+    Starter.begin = choose => choose(25);
+    Story.check = () => {};
+    Story.pending = () => false;
+    await document.querySelector('#btn-start').onclick();
+    UI.closeAll();
+    Game.save.settings.padModeAsked = true;
+    Game.save.giftsGot = GLOBAL_GIFTS.map(g => g.id);
+  });
+}
+
 async function guest(browser, mode, lang, beforeLoad) {
   const page = await titlePage(browser, mode, lang, beforeLoad);
   await page.evaluate(async () => {
@@ -60,4 +73,4 @@ async function guest(browser, mode, lang, beforeLoad) {
   return page;
 }
 
-module.exports = { titlePage, guest };
+module.exports = { titlePage, enterTown, guest };
