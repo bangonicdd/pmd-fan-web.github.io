@@ -470,6 +470,36 @@ test('empty moves retain their native direction, block and PP details', () => {
   assert.doesNotMatch(blocked.label, /쪽으로 사용/);
 });
 
+test('Nearby separates each target, corner blocks, and usable damaging moves', () => {
+  const s = snap(), [near, far] = s.mons;
+  Object.assign(near, { dir: 3, dy: -1, y: 4, boss: true, seen: true });
+  s.dirs[3].diag = false;
+  s.boss = near;
+  s.moves = [
+    { ...s.moves[0], name: '전광석화', range: 'f' },
+    { ...s.moves[0], name: '메탈클로', range: 'f', targets: [] },
+    { ...s.moves[0], name: '페인트', targets: [{ id: far.id }] },
+    { ...s.moves[0], block: 'PP 없음' },
+    { ...s.moves[1], block: null, targets: [{ id: near.id }] },
+  ];
+  assert.deepEqual(A.attackReach(s, near), { hits: ['전광석화'], blocked: ['기본 공격', '메탈클로'] });
+  assert.deepEqual(A.attackReach(s, far), { hits: ['페인트'], blocked: [] });
+  assert.match(A.nearbyLines(s)[0], /닿는 공격 \(전광석화\) · 벽 모서리에 막힘 \(기본 공격, 메탈클로\)/);
+  s.boss.seen = false;
+  assert.doesNotMatch(A.nearbyLines(s)[0], /기본 공격|전광석화|메탈클로/);
+});
+
+test('Flinch keeps the main condition and its tooltip, then clears independently', () => {
+  const s = snap();
+  Object.assign(s.me, { status: 'psn', statusT: 4, flinch: true });
+  const lines = () => A.statusLines(s, (line, tip) => line + tip).join('\n');
+  assert.match(lines(), /독 4턴, 풀죽음.*복슝열매.*\n.*도구를 사용하지 못한 채/);
+  assert.ok(A.stateJson(s).actions.some(a => a.act.t === 'use'));
+  s.me.flinch = false;
+  assert.match(lines(), /독 4턴.*복슝열매/);
+  assert.doesNotMatch(lines(), /풀죽음|사용하지 못한 채/);
+});
+
 test('a blocked corner warns on both controls while a forward attack stays legal', () => {
   const s = snap();
   s.dirs[1].creature = s.dirs[2].creature;

@@ -165,6 +165,44 @@ async function sleepFeedback(page, en) {
   assert.deepEqual([expired.turn, expired.status], [start + 4, null]);
 }
 
+async function flinch(page, en) {
+  const status = page.locator('#agent-status pre');
+  await page.evaluate(() => {
+    setup();
+    const d = Dungeon.floor;
+    d.dg = dungeonById('ultra');
+    d.turn = 56;
+    Object.assign(Dungeon.run, { dungeon: d.dg.id, floor: 23, bag: [{ id: 'foesleep', n: 1 }, { id: 'warp', n: 1 }] });
+    Object.assign(d.player, makeCreature(3, 65, { player: true }), { x: 10, y: 10, hp: 222, maxhp: 304, belly: 100 });
+    // Let the native Iron Head roll inflict Flinch on Venusaur.
+    Math.random = () => 0.2;
+    d.mons.push(Object.assign(makeCreature(1154, 62, { moves: [442] }), { x: 11, y: 10 }));
+    act('wait');
+  });
+  await idle(page);
+  const orb = page.getByRole('button', { name: en ? 'Use: Slumber Orb' : '사용: 수면구슬', exact: true });
+  await orb.waitFor();
+  assert.equal(await orb.isEnabled(), true);
+  assert.match(await status.innerText(), en ? /Status: Flinch\n.*turn without using the item/ : /상태: 풀죽음\n.*도구를 사용하지 못한 채 한 턴/);
+  assert.deepEqual(await page.evaluate(() => [state().turn, state().me.status, state().me.flinch]), [57, null, true]);
+  assert.match(await page.evaluate(() => state().lastBundle.lines.join(' ')), en ? /Iron Head/ : /아이언헤드/);
+  await page.evaluate(() => {
+    Math.random = () => 0.5;
+    Dungeon.floor.mons.push(Object.assign(makeCreature(19, 28, { moves: [] }), { x: 10, y: 11 }));
+  });
+  await orb.click();
+  await page.waitForFunction(() => state().idle && state().turn === 58);
+  assert.deepEqual(await page.evaluate(() => [state().me.flinch, state().bag.map(i => i.id)]), [false, ['foesleep', 'warp']]);
+  const lines = await page.evaluate(() => state().lastBundle.lines);
+  assert.match(lines.join(' '), en ? /flinched/ : /풀이 죽어/);
+  assert.equal(lines.filter(l => l.includes('→') && l.includes('HP')).length, 2);
+  await status.filter({ hasText: en ? 'Status: None' : '상태: 없음' }).waitFor();
+  assert.doesNotMatch(await status.innerText(), /Flinch|풀죽음|도구를 사용하지 못한 채|without using the item/);
+  await page.getByRole('button', { name: en ? 'Use: Warp Seed' : '사용: 워프씨', exact: true }).click();
+  await page.waitForFunction(() => state().idle && state().turn === 59);
+  assert.deepEqual(await page.evaluate(() => state().bag.map(i => i.id)), ['foesleep']);
+}
+
 async function conditions(page, lang) {
   const en = lang === 'en';
   for (const [status, match] of [
@@ -207,6 +245,7 @@ async function conditions(page, lang) {
     assert.match(await page.locator('#agent-nearby [title]').getAttribute('aria-description'), /25%/);
   }
   await sleepFeedback(page, en);
+  await flinch(page, en);
   await page.close();
 }
 
@@ -260,7 +299,7 @@ async function stairsAndRescue(page) {
     await poisonDamage(await guest(browser, true, 'en'));
     console.log('Poison damage option, Explore, Rest, Travel, mixed damage and independent stops passed');
     for (const lang of ['en', 'ko']) await conditions(await guest(browser, true, lang), lang);
-    console.log('Both languages, status tooltips, sleep feedback, player and same-turn enemy actions passed');
+    console.log('Both languages, status tooltips, sleep feedback, same-turn enemy actions and Flinch before item use passed');
     await stairsAndRescue(await guest(browser, true, 'en'));
     console.log('Keep exploring, Palafin rescue and rejected input passed');
   } finally { await browser.close(); }

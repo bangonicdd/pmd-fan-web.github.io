@@ -39,7 +39,7 @@ test('import confirmation uses the loaded save once and disappears after a diffe
 test('town keeps slot counts, groups inventory and opens only named menus outside dialogs', () => {
   const tabs = [];
   const mode = load({
-    Game: { save, setTab: t => tabs.push(t), missionText: () => '<b>Rescue</b> on Forest 2F' },
+    Game: { save, setTab: t => tabs.push(t), canChooseMegaGift: () => false, missionText: () => '<b>Rescue</b> on Forest 2F' },
     UI: { isOpen: () => false }, bagMax: () => 24, dungeonById: () => ({ n: 'Forest' }),
     ITEMS: { berry: { n: 'Berry' }, rock: { n: 'Rock' } }, esc: String,
     document: {

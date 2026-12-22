@@ -1,4 +1,4 @@
-// F100. Exercise native award timing with disposable offline wallets and records.
+// Exercise native award timing and the Meteor Crater gift with disposable offline guests.
 'use strict';
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright-core');
@@ -66,10 +66,80 @@ async function record(browser) {
   console.log('Delayed Battle-Hardened credit and native toast passed with unchanged run money');
 }
 
+async function megaGift(browser, lang) {
+  const page = await titlePage(browser, true, lang);
+  await enterTown(page);
+  const en = lang === 'en';
+  const offer = page.locator('#agent-town-megaGift');
+  const actions = page.locator('#agent-actions');
+  const button = name => actions.getByRole('button', { name, exact: true });
+  const later = button(en ? /^Choose later/ : /^나중에 고르기/);
+  const grant = () => page.evaluate(() => [
+    Game.save.megaGift || null,
+    MEGA_STONES.filter(id => Game.save.storage[id]).map(id => [id, Game.save.storage[id]]),
+    AgentMode.events().filter(e => e.reward === 'megaGift').map(e => e.text),
+  ]);
+  assert.deepEqual(await page.evaluate(() => {
+    const s = Game.save, open = () => AgentMode.act({ t: 'town', tab: 'megaGift' }).ok;
+    s.story = { seen: { p2ch1: true } };
+    const noClear = open();
+    s.cleared.meteor = 1;
+    delete s.story.seen.p2ch1;
+    const noStory = open();
+    s.story.seen.p2ch1 = true;
+    Game.persist();
+    // Open immediately, before the scheduled native reminder.
+    AgentView.refresh();
+    const label = document.getElementById('agent-town-megaGift').textContent;
+    return [noClear, noStory, label, open(), open()];
+  }), [false, false, en ? 'Mega Stone choice' : '메가스톤 선택권', true, false]);
+  await later.click();
+  await page.waitForTimeout(1700); // Choose later also cancels the 1600 ms reminder for this visit.
+  assert.ok(await offer.isEnabled());
+  assert.deepEqual(await grant(), [null, [], []]);
+
+  await page.reload();
+  await enterTown(page);
+  await later.click(); // Automatic offer on the next visit.
+  await offer.click();
+  const { id, name, count, modal } = await page.evaluate(() => {
+    const stones = UI.top().box.querySelectorAll('[data-mg]');
+    const id = stones[stones.length - 1].dataset.mg;
+    return { id, name: ITEMS[id].n, count: stones.length, modal: AgentMode.state().modal };
+  });
+  assert.equal(modal.buttons.length, count);
+  assert.equal(modal.moreButtons, 0);
+  const last = modal.buttons.at(-1);
+  assert.ok(last.k >= 80 && last.label.startsWith(name + ' · '));
+  await button(last.label).click();
+  await button(en ? 'Choose again' : '다시 고른다').click();
+  assert.deepEqual(await grant(), [null, [], []]);
+  await button(last.label).click();
+  await button(en ? 'Take this' : '이걸로 한다').click();
+  const ok = button(en ? 'OK' : '확인');
+  await ok.waitFor();
+  const notice = await actions.innerText();
+  assert.ok(notice.includes(name) && notice.includes(en ? 'to storage' : '창고로'));
+  await ok.click();
+  const receipt = en ? `Meteor's gift · ${name} ×1 → Storage` : `운석의 선물 · ${name} ×1 → 창고`;
+  const claimed = async () => {
+    assert.equal(await offer.count(), 0);
+    assert.equal(await page.evaluate(() => AgentMode.act({ t: 'town', tab: 'megaGift' }).ok), false);
+    assert.deepEqual(await grant(), [id, [[id, 1]], [receipt]]);
+  };
+  await claimed();
+  await page.reload();
+  await enterTown(page);
+  await claimed();
+  await page.close();
+  console.log(lang, count, 'Mega Stone choices, deferral, confirmation and single Storage delivery after reload passed');
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
   try {
     await promotion(browser);
     await record(browser);
+    for (const lang of ['ko', 'en']) await megaGift(browser, lang);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

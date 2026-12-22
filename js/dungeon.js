@@ -9,7 +9,7 @@ const Dungeon = (() => {
   let canvas, ctx, mini, mctx, rafId = 0, logicTimer = 0, pendingKey = null;
   let logHook = null;   // AI·텍스트 모드 (js/agent.js)가 거는 갈고리. 보통 화면에서는 늘 null
   let turnHook = null;
-  let inputHook, refreshHook;
+  let inputHook, refreshHook, keyHook;
   let hudCache = '', logCache = '', moveCache = '', quickCache = '';
 
   const now = () => performance.now();
@@ -1264,7 +1264,12 @@ const Dungeon = (() => {
       if (r.crit) log(L('급소에 맞았다!', 'A critical hit!'), at, 'crit');
       // 급소는 분홍, 효과가 굉장하면 주황, 별로면 회청 (급소 + 굉장함은 둘 다 표시)
       const ec = r.crit ? (r.eff > 1 ? 'crit super' : 'crit') : r.eff > 1 ? 'super' : r.eff < 1 ? 'weak' : undefined;
-      const et = effText(r.eff); if (et) log(et, at, r.eff > 1 ? 'super' : 'weak');
+      const et = effText(r.eff);
+      if (et) {
+        const strong = r.eff > 1;
+        const text = agentMode() ? L(et, strong ? "It's super effective!" : "It's not very effective...") : et;
+        log(text, at, strong ? 'super' : 'weak');
+      }
       if (!logHook) log(L(`${jo(nm(tgt), '은')} ${total}의 데미지를 입었다.`, `${nm(tgt)} took ${total} damage.`) + (hits - blocked > 1 ? L(` (${hits - blocked}회)`, ` (${hits - blocked} hits)`) : ''), at, ec);
       if (total > 0) Sound.play(tgt.player ? 'hurt' : r.crit ? 'crit' : r.eff > 1 ? 'super' : r.eff < 1 ? 'weak' : 'hit', at);
       const hpBefore = tgt.hp;
@@ -3391,11 +3396,12 @@ const Dungeon = (() => {
     if (it.held && p.held === id) {
       const back = p.quickPrev && run.bag.findIndex(b => b.id === p.quickPrev);
       if (back == null || back < 0) { log(L(`이미 ${jo(it.n, '을')} 지니고 있다.`, `Already holding ${it.n}.`), now()); return; }
-      equipHeld(back); return;
+      inputHook?.(); equipHeld(back); return;
     }
     const slot = run.bag.findIndex(b => b.id === id);
     if (slot < 0) { log(L(`가방에 ${jo(it.n, '이')} 없다.`, `No ${it.n} in the bag.`), now()); return; }
-    if (it.held) { const why = heldBlockReason(p.baseAbility ?? p.ability, id); if (why) { log(why, now()); return; } p.quickPrev = p.held; equipHeld(slot); return; }
+    if (it.held) { const why = heldBlockReason(p.baseAbility ?? p.ability, id); if (why) { log(why, now()); return; } inputHook?.(); p.quickPrev = p.held; equipHeld(slot); return; }
+    if (it.use === 'ppOne') inputHook?.();
     if (it.throw || !it.use || it.use === 'none') { autoFace(P(), { r: 'p' }); act({ t: 'item', slot, mode: 'throw' }); }
     else useAct(slot);
   }
@@ -4071,7 +4077,13 @@ const Dungeon = (() => {
     dx = Math.sign(dx); dy = Math.sign(dy);
     return dx || dy ? dirIndex(dx, dy) : null;
   }
-  function sendKey(k) { if (!D) return; if (!busy()) handleKey(k); else if (!agentMode()) pendingKey = k; }
+  const agentBusyReason = L('앞 행동을 처리하는 중이다', 'Still processing the previous action');
+  function sendKey(k) {
+    if (!D) return;
+    if (!busy()) handleKey(k);
+    else if (!agentMode()) pendingKey = k;
+    else keyHook?.(keyLabel(k.code), { why: agentBusyReason });
+  }
   function onKeyDown(e) {
     if (!D) return;
     if (agentMode() && (e.code === 'Tab' || e.ctrlKey || e.metaKey || e.altKey)) return;
@@ -4082,21 +4094,26 @@ const Dungeon = (() => {
     if (winKey && winKey.m && !winKey.m.el.isConnected) winKey = null;   // 그 키로 연 창이 이미 닫혔다 (Esc·✕ 등)
     if (winKey && UI.isOpen() && UI.top() !== winKey.before && keyAct(e.code) === winKey.a && !e.ctrlKey && !e.metaKey && !e.altKey) {
       while (UI.isOpen() && UI.top() !== winKey.before && !UI.top().opts.sticky) UI.close(UI.top());
-      winKey = null; e.preventDefault(); return;
+      winKey = null; e.preventDefault();
+      keyHook?.(keyLabel(e.code), { result: L('창을 닫았다', 'Closed the window') });
+      return;
     }
     if (UI.key(e)) return;
     // Ctrl·Alt 조합은 브라우저 단축키로 둔다 (Ctrl+W 등)
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (bigMap) { toggleMap(false); e.preventDefault(); return; }
-    if (D.auto) { stopAuto(); e.preventDefault(); return; }
-    if (agentMode() && (busy() || D.prompts.length)) { e.preventDefault(); return; }
+    if (bigMap) { toggleMap(false); e.preventDefault(); keyHook?.(keyLabel(e.code), { result: L('큰 지도를 닫았다', 'Closed the large map') }); return; }
+    if (D.auto) { stopAuto(); e.preventDefault(); keyHook?.(keyLabel(e.code), { result: L('자동 행동을 멈췄다', 'Stopped automatic play') }); return; }
     const a = keyAct(e.code);
+    if (agentMode() && (busy() || D.prompts.length)) {
+      if ((a && a !== 'turn') || e.key === '>') keyHook?.(keyLabel(e.code), { why: agentBusyReason });
+      e.preventDefault(); return;
+    }
     if (a === 'turn') { turnHeld.add(e.code); e.preventDefault(); return; }
     // 방향만 바꾸기 키를 누른 채로: 눌려 있는 방향 키를 합쳐 바로 돌아본다 (두 키면 대각선, 돌아보기는 턴을 쓰지 않는다)
     if (['up', 'down', 'left', 'right'].includes(a) && turnHeld.size) {
       e.preventDefault();
       heldMove.set(e.code, MOVE_ACTION_DIR[a]);
-      sendKey({ dir: heldDir() ?? MOVE_ACTION_DIR[a], turn: true });
+      sendKey({ code: e.code, dir: heldDir() ?? MOVE_ACTION_DIR[a], turn: true });
       return;
     }
     if (['up', 'down', 'left', 'right'].includes(a)) {
@@ -4104,9 +4121,10 @@ const Dungeon = (() => {
       if (e.repeat) return;   // 누르고 있는 동안은 logicTick이 걷는다
       if (!heldMove.size) moveHeldAt = performance.now();
       heldMove.set(e.code, MOVE_ACTION_DIR[a]);
-      if (heldMove.size >= 2) { clearTimeout(moveTimer); moveTimer = null; sendKey({ dir: heldDir() ?? MOVE_ACTION_DIR[a] }); return; }
+      if (heldMove.size >= 2) { clearTimeout(moveTimer); moveTimer = null; sendKey({ code: e.code, dir: heldDir() ?? MOVE_ACTION_DIR[a] }); return; }
       clearTimeout(moveTimer); moveFallback = MOVE_ACTION_DIR[a];
-      moveTimer = setTimeout(() => { moveTimer = null; sendKey({ dir: heldDir() ?? moveFallback }); }, DIAG_WAIT);
+      const code = e.code;
+      moveTimer = setTimeout(() => { moveTimer = null; sendKey({ code, dir: heldDir() ?? moveFallback }); }, DIAG_WAIT);
       return;
     }
     // 대각선 키(Q·E·Z·C·숫자패드 등, v0.102 보강): 상하좌우처럼 누르고 있으면 바로 이어서 걷는다 (기다리지 않고 바로 첫 칸)
@@ -4116,7 +4134,7 @@ const Dungeon = (() => {
       if (!heldMove.size) moveHeldAt = performance.now();
       heldMove.set(e.code, MOVE_ACTION_DIR[a]);
       clearTimeout(moveTimer); moveTimer = null;
-      sendKey({ dir: heldDir() ?? MOVE_ACTION_DIR[a] }); return;
+      sendKey({ code: e.code, dir: heldDir() ?? MOVE_ACTION_DIR[a] }); return;
     }
     const k = { code: e.code, shift: e.shiftKey, turn: turnHeld.size > 0, key: e.key };
     if (busy()) { pendingKey = k; e.preventDefault(); return; }
@@ -4129,8 +4147,35 @@ const Dungeon = (() => {
   function handleKey(k) {
     if (!D || D.dead || agentBlocked()) return false;
     const a = k.dir != null ? null : keyAct(k.code);
+    if (!keyHook) return dispatchKey(k, a);
+    // A handled shortcut can spend a turn, start automatic play, open a
+    // menu or fail. Observe the native outcome before the next logic tick.
+    const codes = k.dir != null && heldMove.size ? [...heldMove.keys()] : [k.code];
+    if (k.turn) codes.unshift(...turnHeld);
+    else if (k.shift) codes.unshift('ShiftLeft');
+    const key = k.key === '>' ? '>' : codes.map(keyLabel).join('+');
+    const turn = D.turn, done = run.done.length, held = P().held, entry = LOG[LOG.length - 1];
+    if (!dispatchKey(k, a)) return false;
+    if (D.turn !== turn) keyHook(key, { turn: D.turn });
+    else if (D.auto) keyHook(key, { auto: D.auto.kind });
+    else if (run.done.length > done) keyHook(key, { result: L('임무 완료 · 턴을 쓰지 않았다', 'Mission complete · No turn spent') });
+    else if (k.turn && (k.dir ?? MOVE_ACTION_DIR[a]) != null) {
+      const dir = AgentCore.dirName(P().dir);
+      keyHook(key, { result: L(`${dir}쪽을 바라본다`, `Facing ${dir}`) });
+    } else if (UI.isOpen() || a === 'look' || a === 'map' || P().held !== held) {
+      keyHook(key, { result: L('턴을 쓰지 않았다', 'No turn spent') });
+    } else {
+      // Use only this attempt's native refusal, including the exact rule
+      // that stopped automatic play. The capped log can stay the same size.
+      const last = LOG[LOG.length - 1];
+      keyHook(key, { why: last !== entry ? last.text : L('지금 할 수 없는 행동', 'Action unavailable now') });
+    }
+    return true;
+  }
+  function dispatchKey(k, a) {
     if (WIN_KEY_ACTS.has(a)) {   // m: 그 키로 열린 창 (열리고 나서 적어 둔다)
-      inputHook?.();
+      // Quick use can fail before opening a window or spending a turn.
+      if (a !== 'quick') inputHook?.();
       const w = winKey = { a, before: UI.top() };
       setTimeout(() => { if (winKey === w && UI.top() !== w.before) w.m = UI.top(); }, 0);
     }
@@ -4961,7 +5006,6 @@ const Dungeon = (() => {
       sleeping: c.status === 'slp', napping: !!c.napping, boss: !!c.boss, ally: !!c.ally, npc: !!c.npc, shop: !!c.shopkeeper, rescue: !!(c.npc && c.mission), outlaw: !!c.outlaw,
       hostile, aligned, inLine: aligned && dist <= PROJ_RANGE && lineClear(p, dir, dist, visibleAt),
       throwReach: aligned && throwPath(p, dir, visibleAt).hit === c,
-      canHitNow: hostile && dist === 1 && diagOK(p.x, p.y, Math.sign(dx), Math.sign(dy)),
       effects: timedEffects(c).map(([, n, t]) => ({ name: n, turns: t })),
     };
   }
@@ -5159,7 +5203,7 @@ const Dungeon = (() => {
         exp: run.hard ? { disabled: true } : p.lv >= lvCap() ? { capped: true } : {
           have: p.exp - expFor(p.lv), need: expFor(p.lv + 1) - expFor(p.lv), nextLevel: p.lv + 1,
         },
-        forced: !!(p.charging || p.rampage),
+        forced: !!(p.charging || p.rampage), flinch: !!p.flinch,
         status: p.status || null, statusName: p.status ? STATUS_NAMES[p.status] : null, statusT: p.status ? p.statusT || 0 : 0,
         effects: timedEffects(p).map(([, n, t, k]) => ({ name: n, turns: t, good: k === 'good' })), bound: p.boundT || 0,
         held: p.held && ITEMS[p.held] ? ITEMS[p.held].n : null,
@@ -5204,7 +5248,7 @@ const Dungeon = (() => {
       settings: { noBumpAttack: !!Game.save.settings.noBumpAttack },
     };
     for (const m of snapshot.mons) {
-      if (m.hostile && snapshot.moves.some(mv => !mv.block && mv.power && mv.targets.some(t => t.id === m.id))) m.canHitNow = true;
+      m.canHitNow = m.hostile && AgentCore.attackReach(snapshot, m).hits.length > 0;
     }
     const boss = D.boss;
     if (boss && boss.hp > 0) {
@@ -5228,7 +5272,7 @@ const Dungeon = (() => {
     if (a.t === 'stop') { if (!D.auto) return { ok: false, why: L('자동 행동 중이 아니다', 'No auto action running') }; stopAuto(L('자동 행동을 멈췄다.', 'Stopped the auto action.')); return { ok: true }; }
     if (UI.isOpen()) return { ok: false, why: L('창이 열려 있다 (창의 선택지를 먼저 고른다)', 'A window is open (pick one of its choices first)') };
     if (D.auto) return { ok: false, why: L(`자동 행동(${AgentCore.autoName(D.auto.kind)}) 중이다 (멈추기를 먼저)`, `Auto action (${D.auto.kind}) running (stop it first)`) };
-    if (busy() || D.prompts.length) return { ok: false, why: L('앞 행동을 처리하는 중이다', 'Still processing the previous action') };
+    if (busy() || D.prompts.length) return { ok: false, why: agentBusyReason };
     const p = P(), r = v => (v ? { ok: true } : { ok: false, why: L('받아들여지지 않았다 (로그를 본다)', 'Not accepted (see the log)') });
     const invalid = why => ({ ok: false, why });
     const valid = (n, count) => Number.isInteger(n) && n >= 0 && n < count;
@@ -5293,7 +5337,7 @@ const Dungeon = (() => {
   const agent = {
     snapshot: agentSnapshot, safety: agentSafety, perform: agentPerform, idle: agentIdle, ruleAction, nearbyInfo,
     setTurnHook: fn => { turnHook = fn || null; },
-    setInputHooks: (mark, refresh) => { inputHook = mark; refreshHook = refresh; },
+    setInputHooks: (mark, refresh, key) => { inputHook = mark; refreshHook = refresh; keyHook = key; },
     remainingMs: () => Math.max(0, Math.ceil(T.busyUntil - now())),
     shortcutContext: () => ({ bigMap, close: winKey?.m?.el.isConnected ? winKey.a : null }),
     setLogHook: fn => { logHook = fn || null; },

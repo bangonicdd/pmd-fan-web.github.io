@@ -31,7 +31,7 @@ async function enterTown(page) {
     await document.querySelector('#btn-start').onclick();
     UI.closeAll();
     Game.save.settings.padModeAsked = true;
-    Game.save.giftsGot = GLOBAL_GIFTS.map(g => g.id);
+    Game.save.giftsGot ??= GLOBAL_GIFTS.map(g => g.id);
   });
 }
 

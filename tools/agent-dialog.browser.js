@@ -1,8 +1,8 @@
-// Offline checks for Last input on the native number keys and mirrored choices.
+// Offline checks for Last input on dialog choices and dungeon shortcuts.
 'use strict';
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright-core');
-const { titlePage, enterTown } = require('./agent-guest');
+const { titlePage, enterTown, guest } = require('./agent-guest');
 
 async function town(browser) {
   const page = await titlePage(browser, true, 'en');
@@ -82,6 +82,69 @@ async function boss(browser, keyboard, prior) {
   await page.close();
 }
 
+async function gameplay(browser, lang) {
+  const page = await guest(browser, true, lang);
+  const en = lang === 'en', signal = page.locator('.agent-signal');
+  const expect = pattern => signal.filter({ hasText: pattern }).waitFor();
+  await page.evaluate(() => {
+    const p = makeCreature(447, 15, { player: true });
+    p.belly = 100;
+    Dungeon.enter({ dungeon: 'crystal', floor: 1, mode: 'normal', p, bag: [], kit: [], money: 0, done: [], party: [] });
+    setup();
+    Dungeon.floor.stairs.x = 10;
+  });
+  await page.waitForFunction(() => state().idle);
+  await page.keyboard.press('g');
+  await answer(page, true, '1', en ? /Go down/ : /내려간다/);
+  await expect(en ? ack : /마지막 입력: 창에 답했다$/);
+  assert.deepEqual(await page.evaluate(() => [state().floor, state().turn]), [2, 0]);
+  await page.evaluate(() => {
+    setup(104, 110); // Six regeneration turns before moving.
+    Dungeon.floor.player.moves = [];
+  });
+  await page.waitForFunction(() => state().idle);
+  await page.keyboard.press('r');
+  await page.waitForFunction(() => state().idle && state().turn === 6);
+  await expect(en ? /Last input: R · Started rest/ : /마지막 입력: R · 휴식 시작/);
+  await page.keyboard.press('q');
+  await expect(en ? /Last input: Q · Accepted · Move northwest/ : /마지막 입력: Q · 받아들였다 · 이동 북서/);
+  await page.waitForFunction(() => state().idle && state().turn === 7);
+  await page.evaluate(() => { Object.assign(enemy(0, -1), { hp: 100, maxhp: 100, skipTurn: 1 }); });
+  await page.keyboard.press('f');
+  await expect(en ? /Last input: F · Accepted · Attack east/ : /마지막 입력: F · 받아들였다 · 공격 동/);
+  await page.waitForFunction(() => state().idle && state().turn === 8);
+  for (const turn of [173, 261]) {
+    await page.evaluate(n => {
+      setup();
+      Dungeon.floor.turn = n - 1;
+      act('wait', { why: 'keep this turn' });
+      Object.assign(Dungeon.floor.player, { status: 'cnf', statusT: 5 });
+      enemy(1, 0);
+    }, turn);
+    await page.waitForFunction(() => state().idle);
+    const previous = await page.evaluate(() => state().lastBundle);
+    for (const count of [1, 2]) {
+      await page.keyboard.press('f');
+      await page.waitForFunction(n => document.querySelector('#agent-log').innerText.match(/Auto stopped|자동 멈춤/g)?.length === n, count);
+      await expect(en ? /Last input: F · Rejected.*Confused/ : /마지막 입력: F · 거절.*혼란/);
+      assert.doesNotMatch(await signal.innerText(), /Accepted|받아들였다/);
+      assert.match(await page.locator('#agent-log').innerText(), /keep this turn/);
+      assert.deepEqual(await page.evaluate(() => [state().turn, state().lastBundle]), [turn, previous]);
+    }
+  }
+  await page.evaluate(() => { Game.save.settings.quickItem = null; });
+  await page.keyboard.press('t');
+  await expect(en ? /T · Rejected.*Set as quick use/ : /T · 거절.*빠른 사용으로 등록/);
+  assert.match(await page.locator('#agent-log').innerText(), /keep this turn/);
+  await page.keyboard.press('Shift+c');
+  await expect(en ? /Shift\+C · Facing southeast/ : /Shift\+C · 남동쪽/);
+  await page.evaluate(() => { Game.save.settings.keys = { fight: 'KeyH' }; });
+  await page.keyboard.press('h');
+  await expect(en ? /H · Rejected.*Confused/ : /H · 거절.*혼란/);
+  assert.equal(await page.evaluate(() => state().turn), 261);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
   try {
@@ -90,5 +153,7 @@ async function boss(browser, keyboard, prior) {
       for (const prior of [true, false]) await boss(browser, keyboard, prior);
       console.log((keyboard ? 'Number keys' : 'Panel choices') + ' passed ten story lines, Skip and both Beach Cave 8F prompts');
     }
+    for (const lang of ['en', 'ko']) await gameplay(browser, lang);
+    console.log('Crystal Cave 2F input feedback passed for stairs, Rest, movement, Fight, repeated Confusion refusals and remapping');
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

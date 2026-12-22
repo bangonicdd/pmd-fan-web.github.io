@@ -44,6 +44,7 @@ const AgentTown = (() => {
     const missionsTab = tabs.find(t => t.tab === 'mission');
     if (missionsTab) tabs.push({ tab: 'board', label: L('게시판', 'Bulletin board'), disabled: missionsTab.disabled });
     if (s.sos?.revived) tabs.push({ tab: 'continue', label: L('이어서 탐험', 'Continue'), disabled: false });
+    if (Game.canChooseMegaGift()) tabs.push({ tab: 'megaGift', label: L('메가스톤 선택권', 'Mega Stone choice'), disabled: false });
     for (const menu of tabs) menu.id = 'agent-town-' + menu.tab;
     return {
       tabs, blocked: UI.isOpen(), money: s.money, slots: s.bag.length, capacity: bagMax(),
@@ -220,6 +221,8 @@ const AgentTown = (() => {
       if (v.modal || !tab || tab.disabled) return { ok: false, why: L('열 수 없는 마을 메뉴다', 'Town menu unavailable') };
       if (tab.tab === 'continue') return Game.continueRescue()
         ? { ok: true, why: tab.label } : { ok: false, why: L('이어서 탐험할 수 없다', 'Cannot continue this run') };
+      if (tab.tab === 'megaGift') return Game.megaGiftDialog()
+        ? { ok: true, why: tab.label } : { ok: false, why: L('메가스톤을 고를 수 없다', 'Mega Stone choice unavailable') };
       const board = tab.tab === 'board';
       Game.setTab(board ? 'mission' : tab.tab);
       if (board) document.querySelector('#tab-content .ms-board-h')?.scrollIntoView({ block: 'start' });

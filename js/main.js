@@ -113,13 +113,20 @@ const Game = (() => {
       choices: [{ label: L('새로고침', 'Reload'), fn: () => location.reload() }] });
   }
   window.addEventListener('storage', e => { if (e.key === STAMP_KEY) seeStamp(e.newValue || ''); else if (e.key === SAVE_KEY && e.newValue === null && save) markStale(); });   // 다른 창에서 세이브를 지움 (초기화)
-  function persist() {
-    if (newerSave || leaving || !save || isStale()) return;
-    const body = bodyOf(save);
-    if (body !== lastBody) { save.savedAt = Date.now(); lastBody = body; }
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* 저장 불가 환경 */ }
+  function persist() { writeSave(); }
+  // Normal play can continue in memory. A staged grant and its receipt
+  // must be written together before either becomes visible to the game.
+  function writeSave(grant) {
+    if (newerSave || leaving || !save || isStale()) return false;
+    const next = grant ? { ...save, ...grant } : save;
+    const body = bodyOf(next);
+    if (body !== lastBody) next.savedAt = Date.now();
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(next)); } catch (e) { if (grant) return false; }
+    if (grant) Object.assign(save, next);
+    lastBody = body;
     writeStamp();
     scheduleUpload();
+    return true;
   }
   function load() {
     myStamp = readStamp();
@@ -934,7 +941,7 @@ const Game = (() => {
     if (save) setTimeout(claimGlobalGifts, 400);
     if (save) setTimeout(() => Story.check(), 1000);   // 이야기 (js/story.js, js/scenes.js)
     if (save) setTimeout(checkRankUp, 1300);
-    if (save) setTimeout(checkMegaGift, 1600);
+    if (save) scheduleMegaGift(1600);
     Gfx.preload(() => { if (!Dungeon.run) renderTown(); });
     if (save) setTimeout(askPadMode, 900);   // 원작 아이템 아이콘: 처음 불러오면 마을 화면을 다시 그린다
     show('town-screen');
@@ -1019,19 +1026,27 @@ const Game = (() => {
   }
   // ── 운석 낙하지점 첫 클리어 선물 (v0.91): 원하는 메가스톤 하나. 이미 클리어한 탐험대도 한 번 (save.megaGift = 고른 스톤) ──
   const MEGA_GIFT_DG = 'meteor';
-  function checkMegaGift() {
-    if (!save || Dungeon.run || !(save.cleared && save.cleared[MEGA_GIFT_DG]) || save.megaGift) return;
-    // 이야기(2부 1장: 지라치의 답례)를 본 뒤에 (이야기를 건너뛰어도 본 것으로 기록된다)
-    if (UI.isOpen() || Story.busy() || !(save.story && save.story.seen && save.story.seen.p2ch1)) { if ((checkMegaGift.tries = (checkMegaGift.tries || 0) + 1) < 40) setTimeout(checkMegaGift, 1500); return; }
-    checkMegaGift.tries = 0;
-    megaGiftDialog();
+  const pendingMegaGift = () => save && inTown() && !Dungeon.run && save.cleared?.[MEGA_GIFT_DG] && !save.megaGift;
+  // 이야기(2부 1장: 지라치의 답례)를 본 뒤에 (이야기를 건너뛰어도 본 것으로 기록된다)
+  const canChooseMegaGift = () => pendingMegaGift() && save.story?.seen?.p2ch1 && !Story.busy();
+  let megaGiftTimer;
+  function scheduleMegaGift(delay) {
+    clearTimeout(megaGiftTimer);
+    let tries = 0;
+    function checkMegaGift() {
+      if (pendingMegaGift() && !megaGiftDialog() && ++tries < 40) megaGiftTimer = setTimeout(checkMegaGift, 1500);
+    }
+    megaGiftTimer = setTimeout(checkMegaGift, delay);
   }
   function megaGiftDialog() {
+    if (UI.isOpen() || !canChooseMegaGift()) return false;
+    // Opening from Town before the reminder fires must still respect Choose later.
+    clearTimeout(megaGiftTimer);
     const list = MEGA_STONES.filter(id => ITEMS[id]).map(id => ({ id, n: ITEMS[id].n, to: ITEMS[id].formTo })).sort((a, b) => a.n.localeCompare(b.n, 'ko'));
     const have = id => (save.storage[id] || 0) + save.bag.filter(b => b.id === id).reduce((a, b) => a + (b.n || 1), 0) + Object.values(save.roster).filter(c => c.held === id).length;
     Sound.fanfare('bigreward', 'achieve');
     const m = UI.open({
-      title: L('☄️ 운석의 선물: 메가스톤 고르기', "☄️ Meteor's gift: choose a Mega Stone"), wide: true,
+      title: L('☄️ 운석의 선물: 메가스톤 고르기', "☄️ Meteor's gift: choose a Mega Stone"), wide: true, megaGift: true,
       html: `<p>${L('운석 낙하지점 첫 클리어 기념으로 <b>원하는 메가스톤 하나</b>를 드려요. <span class="dim">(한 번만 · 고르면 바꿀 수 없어요)</span>', 'For your first clear of Meteor Crater, you get <b>one Mega Stone of your choice</b>. <span class="dim">(Once only · no changing after you pick)</span>')}</p>
           <p><input class="mg-search" placeholder="${L('포켓몬·스톤 이름으로 찾기', 'Search by Pokémon or stone name')}" autocomplete="off"></p>
         <div class="mg-list">${list.map(o => `<button class="btn ghost mg-item" data-mg="${o.id}" data-s="${esc((o.n + ' ' + (o.to ? spName(o.to) : '')).toLowerCase())}">${o.to ? portraitImg(o.to, 'portrait xs') : ''}<span><b>${esc(o.n)}</b><span class="dim">${o.to ? esc(spName(o.to)) : ''}${have(o.id) ? ` · ${L('가지고 있음', 'owned')} ${have(o.id)}` : ''}</span></span></button>`).join('')}</div>`,
@@ -1045,11 +1060,13 @@ const Game = (() => {
           if (!(await UI.confirm(L('메가스톤 고르기', 'Choose a Mega Stone'), L(`<p>${Gfx.iconHtml(id)} <b>${esc(ITEMS[id].n)}</b>로 할까요?</p><p class="dim">한 번만 고를 수 있어요.</p>`, `<p>Take ${Gfx.iconHtml(id)} <b>${esc(ITEMS[id].n)}</b>?</p><p class="dim">You can only choose once.</p>`), L('이걸로 한다', 'Take this'), L('다시 고른다', 'Choose again')))) return;
           if (save.megaGift) return;
           save.megaGift = id; storeKeep(id); persist(); UI.close(m); renderTown();
+          UI.onAgentReward?.('megaGift', L(`운석의 선물 · ${ITEMS[id].n} ×1 → 창고`, `Meteor's gift · ${ITEMS[id].n} ×1 → Storage`));
           Sound.fanfare('reward', 'achieve');
           UI.alert(L('☄️ 운석의 선물', "☄️ Meteor's gift"), `<p>${L(`${Gfx.iconHtml(id)} <b>${esc(jo(ITEMS[id].n, '을'))}</b> 받았어요!`, `Got ${Gfx.iconHtml(id)} <b>${esc(ITEMS[id].n)}</b>!`)} <span class="dim">${L('(창고로)', '(to storage)')}</span></p><p class="dim">${esc(ITEMS[id].d)}</p>`);
         });
       },
     });
+    return true;
   }
   // ── 탐험대 등급 (v0.91, 등급표·혜택은 js/defs.js RANKS) ──
   function rankState() {
@@ -3798,9 +3815,26 @@ const Game = (() => {
     return h;
   }
 
+  function redeemReviverVoucher() {
+    if (!inTown() || Dungeon.run || UI.isOpen()) return;
+    const id = 'agm5-reviver', got = save.giftsGot || [];
+    const title = L('부활씨 교환권', 'Reviver Seed voucher');
+    if (got.includes(id)) return UI.alert(title, L('<p>이미 사용한 교환권입니다.</p>', '<p>This voucher has already been redeemed.</p>'));
+    if (!storageRoom('reviver', 1)) return UI.alert(title, L('<p>창고에 한 칸을 비운 뒤 다시 입력해 주세요.</p>', '<p>Free one slot in Storage and try again.</p>'));
+    // Like other gifts, keep the item even when auto-sell is enabled.
+    const storage = { ...save.storage, reviver: (save.storage.reviver || 0) + 1 };
+    if (!writeSave({ storage, giftsGot: [...got, id] }))
+      return UI.alert(title, L('<p>저장하지 못했습니다. 교환권은 다시 사용할 수 있습니다.</p>', '<p>Could not save. You can try this voucher again.</p>'));
+    renderTown();
+    const receipt = L('부활씨 1개를 창고에 넣었습니다.', 'Sent 1 Reviver Seed to Storage.');
+    UI.onAgentReward?.('voucher', receipt);
+    return UI.alert(title, `<p>${receipt}</p>`);
+  }
+
   async function enterCode() {
-    const inp = document.getElementById('code-input');
-    const d = Codes.decode(inp ? inp.value : '');
+    const code = document.getElementById('code-input')?.value || '';
+    if (code.toUpperCase().replace(/[\s-]/g, '') === 'CLAUDEREVIVER1') return redeemReviverVoucher();
+    const d = Codes.decode(code);
     if (d.error) { UI.alert(L('코드 오류', 'Code error'), `<p>${esc(d.error)}</p>`); return; }
     if (d.type === 'sos') return acceptSOS(d);
     if (d.type === 'aok') return receiveAOK(d);
@@ -4260,7 +4294,7 @@ const Game = (() => {
     const res = UI.alert(title, `<div class="center">${portraitImg(p.sp, 'portrait big', face, save.roster[p.sp]?.shiny)}</div><p>${esc(dg.n)} ${reached}F${outcome === 'clear' ? L(' 완주', ' cleared') : ''}</p><ul>${lines.map(l => `<li>${l}</li>`).join('')}</ul>${runStatsHtml(r)}`);
     if (Object.values(save.rescued || {}).some(x => x.online && !x.claimed && !x.thanked)) res.then(() => checkOnline(true));
     // 이야기·승급식: 던전에서 돌아온 뒤 (결과·엔딩 창이 모두 닫히면 차례로)
-    setTimeout(() => Story.check(), 600); setTimeout(checkRankUp, 900); setTimeout(checkMegaGift, 1200);
+    setTimeout(() => Story.check(), 600); setTimeout(checkRankUp, 900); scheduleMegaGift(1200);
     // 엔딩: 에리어 제로 최심부를 처음 완주하면 결과 창 뒤에
     if (outcome === 'clear' && dg.id === ENDING_DUNGEON && !r.hard && firstClear && !save.endingSeen) { save.endingSeen = save.day; save.endingAt = { day: save.day, sec: Math.round(save.playSec || 0) }; save.endingRec = endingRecord(); voteEnding(); persist(); res.then(() => setTimeout(() => showEnding(true), 0)); }
     // 친구 구조 완료 → A-OK 코드 보여주기
@@ -4412,7 +4446,7 @@ const Game = (() => {
   // 상점 기술머신 분류 (다음 진열부터)
   function setTmFocus(v) { save.tmFocus = v || null; persist(); UI.toast(v ? L('다음 진열부터 그 분류의 기술머신만 나와요. (🔄 새로고침하거나 다음 날)', 'From the next restock, only TMs of that category appear. (🔄 reroll or the next day)') : L('기술머신 분류를 고르지 않았어요.', 'No TM category chosen.')); }
   function setMissionFocus(id) { save.missionFocus = id || null; persist(); UI.toast(id ? L(`${dungeonById(id).n}의 의뢰가 더 자주 붙어요. (다음 새 의뢰부터)`, `Requests for ${dungeonById(id).n} appear more often. (from the next new requests)`) : L('자주 뜨는 지역을 해제했어요.', 'Cleared the preferred area.')); }
-  return { endlessAlly, setJunkLeave, missionText, eventList, playEvent, persist, rescueNow, rescueDialog, continueRescue, poke: () => { lastInput = Date.now(); if (idle) wakeIdle(); }, missionAlert, logSale, setTmFocus, shinyOk, setMissionFocus, hasClears, medalSection, dexMedals, askUpdate, recruit, unlockShiny, showMissions, importSave, noteShiny, boot, endRun, saveRunSnapshot, dungeonMenu, setSetting, renderTown, get save() { return save; }, setTab(t) { tab = t; renderTown(); } };
+  return { endlessAlly, setJunkLeave, missionText, eventList, playEvent, persist, rescueNow, rescueDialog, continueRescue, canChooseMegaGift, megaGiftDialog, poke: () => { lastInput = Date.now(); if (idle) wakeIdle(); }, missionAlert, logSale, setTmFocus, shinyOk, setMissionFocus, hasClears, medalSection, dexMedals, askUpdate, recruit, unlockShiny, showMissions, importSave, noteShiny, boot, endRun, saveRunSnapshot, dungeonMenu, setSetting, renderTown, get save() { return save; }, setTab(t) { tab = t; renderTown(); } };
 })();
 
 window.addEventListener('DOMContentLoaded', () => {

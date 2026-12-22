@@ -58,7 +58,7 @@ const AgentView = (() => {
   // ── 상태 읽기 ──
   const D = () => Dungeon.agent;
   const BTN_MAX = 80;   // 창 안의 버튼 (포켓몬 고르기 격자 등)은 이만큼까지 옮겨 보여 준다
-  const bodyButtons = top => (top ? [...top.box.querySelectorAll('.modal-body button, .agent-starters .pk')].filter(b => b.style.display !== 'none') : []);
+  const bodyButtons = top => (top ? [...top.box.querySelectorAll('.modal-body button, .agent-starters .pk')].filter(b => !b.hidden && b.style.display !== 'none') : []);
   function dialogChoices(choices, snap) {
     // Only collapse the mirrored bag. Native choice indices also include
     // underfoot, held-item and sorting commands, which have no bag slot.
@@ -78,16 +78,20 @@ const AgentView = (() => {
   }
   function readDialog(top, snap) {
     const buttons = bodyButtons(top);
+    // The one-time gift has more than 80 stones. List each once as a named choice.
+    const shown = top.opts.megaGift ? buttons : buttons.slice(0, BTN_MAX);
+    const body = top.box.querySelector(top.opts.megaGift ? '.modal-body > p' : '.modal-body');
+    const label = b => top.opts.megaGift ? b.innerText.replace(/\n/g, ' · ') : b.textContent;
     const modal = {
       title: AgentCore.plain(top.box.querySelector('.modal-title')?.textContent || ''),
-      body: AgentCore.plain(top.box.querySelector('.modal-body')?.innerText || top.box.querySelector('.modal-body')?.textContent || ''),
+      body: AgentCore.plain(body?.innerText || body?.textContent || ''),
       choices: dialogChoices(top.opts.choices || [], snap),
       cancel: top.opts.cancel !== false,
-      buttons: buttons.slice(0, BTN_MAX).map((b, k) => ({
-        k, label: AgentCore.plain(b.dataset.agentLabel || b.textContent || b.title || b.getAttribute('aria-label') || '') || L('(이름 없는 버튼)', '(unnamed button)'),
+      buttons: shown.map((b, k) => ({
+        k, label: AgentCore.plain(b.dataset.agentLabel || label(b) || b.title || b.getAttribute('aria-label') || '') || L('(이름 없는 버튼)', '(unnamed button)'),
         human: b.hasAttribute('data-agent-human') || undefined, disabled: !!b.disabled,
       })),
-      moreButtons: Math.max(0, buttons.length - BTN_MAX),
+      moreButtons: buttons.length - shown.length,
     };
     // Never inspect field values. Apply the same decision to JSON, mirrors and shortcuts.
     const controls = [...modal.choices, ...modal.buttons];
@@ -222,6 +226,13 @@ const AgentView = (() => {
   }
   function reject(why) { lastResult = `${L('거절', 'Rejected')}: ${why}`; renderKey = ''; render(true); return { ok: false, why }; }
   function done(msg) { lastResult = msg; renderKey = ''; render(true); return { ok: true, why: msg }; }
+  function recordKey(key, { turn, auto, result, why }) {
+    if (why) result = `${L('거절', 'Rejected')}: ${AgentCore.plain(why)}`;
+    else if (auto) result = L(`${AgentCore.autoName(auto)} 시작`, `Started ${AgentCore.autoName(auto)}`);
+    else if (turn != null) result = `${L('받아들였다', 'Accepted')} · ${lastBundle.label}`;
+    lastResult = `${key} · ${result}`;
+    requestRefresh();
+  }
 
   // ── 그리기 ──
   const block = (id, title, inner) => `<section class="agent-block" id="agent-${id}"><h2>${esc(title)}</h2>${inner}</section>`;
@@ -631,7 +642,7 @@ const AgentView = (() => {
       perform(act);
     });
     Dungeon.agent.setTurnHook(recordTurn);
-    Dungeon.agent.setInputHooks(markInput, requestRefresh);
+    Dungeon.agent.setInputHooks(markInput, requestRefresh, recordKey);
     Dungeon.agent.setLogHook((e, detail) => {
       if (logRun !== Dungeon.run) {
         fullLog.length = logN = logMark = 0;

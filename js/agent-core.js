@@ -52,7 +52,7 @@ const AgentCore = (() => {
   // ── 상태 ──
   function statusLines(s, format = line => line) {
     const me = s.me, none = tr('없음', 'None');
-    const fx = [statusText(me), ...me.effects.map(effectText), me.bound ? `${tr('갇힘', 'Bound')} ${turns(me.bound)}` : ''].filter(Boolean);
+    const fx = [statusText(me), me.flinch ? tr('풀죽음', 'Flinch') : '', ...me.effects.map(effectText), me.bound ? `${tr('갇힘', 'Bound')} ${turns(me.bound)}` : ''].filter(Boolean);
     const stages = (me.stages || []).map(t => `${t.name} ${t.v > 0 ? '+' : ''}${t.v}`);
     const condition = `${tr('상태', 'Status')}: ${fx.join(', ') || none}${stages.length ? tr(' · 능력 변화 ', ' · Stat changes ') + stages.join(', ') : ''}`;
     return [
@@ -63,6 +63,8 @@ const AgentCore = (() => {
       `${hpText(me)} (${pct(me.hp, me.maxhp)}%), ${tr('배고픔', 'Belly')} ${me.belly}/${me.bellyMax}${me.exp ? ' · ' + expText(me.exp) : ''}`,
       ...(s.learnedMoves?.length ? [`${tr('새로 배운 기술', 'Newly learned')}: ${s.learnedMoves.join(', ')}`] : []),
       condition,
+      ...(me.flinch ? [tr('풀죽음으로 도구를 사용하지 못한 채 한 턴이 지날 수 있습니다.',
+        'Flinch can cost you a turn without using the item.')] : []),
       `${tr('지닌 물건', 'Held item')}: ${me.held || none} · ${tr('가방', 'Bag')} ${s.bag.length}/${s.bagMax}`,
       `${tr('돈', 'Money')}: ₽${s.money}${s.runMoney ? ` (${tr('이번 탐험', 'this run')} +${s.runMoney})` : ''}`,
       `${tr('날씨·필드', 'Weather and terrain')}: ${[s.weather || tr('맑음', 'Clear'), s.terrain].filter(Boolean).join(', ')}`,
@@ -101,7 +103,20 @@ const AgentCore = (() => {
   // ── 주변 ──
   const distance = m => `${tr('거리', 'distance')} ${m.dist}`;
   const targetName = m => `${m.name} E${m.id}`;
-  function monLine(m, info = {}) {
+  // Use the same visible target IDs as the action buttons. Line and throw
+  // geometry alone say nothing about which of the leader's moves can reach.
+  function attackReach(s, m) {
+    const hits = [], blocked = [];
+    const adjacent = m.dist === 1, corner = adjacent && !s.dirs[m.dir].diag;
+    if (adjacent) (corner ? blocked : hits).push(tr('기본 공격', 'Basic attack'));
+    for (const move of s.moves) {
+      if (move.block || !move.power) continue;
+      if (move.targets.some(t => t.id === m.id)) hits.push(move.name);
+      else if (corner && move.range === 'f') blocked.push(move.name);
+    }
+    return { hits, blocked };
+  }
+  function monLine(m, info = {}, { hits = [], blocked = [] } = {}) {
     const reach = (ok, range) => {
       if (ok) return tr('닿음', 'in reach');
       if (m.dist > range) return tr('사거리 밖', 'beyond range');
@@ -112,23 +127,26 @@ const AgentCore = (() => {
       ? `${tr('내 공격 직선 위', 'On your attack line')} ${dirName(m.dir)} (${tr('일반 직선 기술', 'standard line move')} ${reach(m.inLine, info.lineRange)}, ${tr('던지기', 'throw')} ${reach(m.throwReach, info.throwRange)})`
       : tr('내 공격 직선 밖', 'Off your attack line');
     const tags = [statusText(m), m.napping ? tr('낮잠 (건드리지 않으면 계속 잠)', 'Napping until disturbed') : '',
-      m.outlaw ? tr('수배범', 'Outlaw') : '', alignment, m.canHitNow ? tr('내가 지금 공격 가능', 'You can hit now') : '',
+      m.outlaw ? tr('수배범', 'Outlaw') : '', alignment,
+      hits.length ? `${tr('닿는 공격', 'Attacks in reach')} (${hits.join(', ')})` : '',
+      blocked.length ? `${tr('벽 모서리에 막힘', 'Blocked by the corner')} (${blocked.join(', ')})` : '',
       ...m.effects.map(effectText)].filter(Boolean);
     return `${m.name} Lv${m.lv} (${m.x},${m.y}) ${relText(m.dx, m.dy)}, ${distance(m)}, ${hpText(m)} · ${tags.join(' · ')}`;
   }
   function nearbyLines(s, info = {}, format = line => line) {
     const out = [], boss = s.boss;
+    const describe = m => monLine(m, info[m.id], attackReach(s, m));
     const add = (line, m) => out.push(format(line, [
       m && info[m.id]?.water ? tr('이 적은 지금 물 위를 건너고 있습니다.', 'This enemy is crossing water.') : '',
       statusHint(m?.status),
     ].filter(Boolean).join(' ')));
     if (boss) {
-      const line = boss.seen ? monLine(boss, info[boss.id]) : `${boss.name} ${hpText(boss)} ${tr('(지금 보이지 않음)', '(out of sight)')}${boss.x == null ? '' : ` (${boss.x},${boss.y}) ${distance(boss)}`}`;
+      const line = boss.seen ? describe(boss) : `${boss.name} ${hpText(boss)} ${tr('(지금 보이지 않음)', '(out of sight)')}${boss.x == null ? '' : ` (${boss.x},${boss.y}) ${distance(boss)}`}`;
       add(`★ ${tr('보스', 'Boss')}: ${line} · E${boss.id}`, boss.seen && boss);
     }
     const foes = s.mons.filter(m => m.hostile && !m.boss).sort((a, b) => a.dist - b.dist);
     add(foes.length ? `${tr('적', 'Enemies')} ${foes.length}:` : tr('보이는 적: 없음', 'No visible enemies'));
-    foes.forEach(m => add(`  E${m.id} ${monLine(m, info[m.id])}`, m));
+    foes.forEach(m => add(`  E${m.id} ${describe(m)}`, m));
     if (s.mons.some(m => m.hostile && !(m.aligned ?? m.inLine) && m.dist <= 3))
       add(tr('일부 범위 기술은 시야가 트여 있으면 직선 밖의 적도 3칸까지 맞힐 수 있습니다.',
         'Some area moves can reach off-line targets within 3 tiles with clear sight.'));
@@ -532,7 +550,7 @@ const AgentCore = (() => {
     return { ...s, actions: (acts || actions(s)).filter(a => !a.disabled).map(a => ({ label: a.label, act: a.act })) };
   }
 
-  return { accountText, autoName, groupItems, bagCount, itemHint, itemValue, swapSlot, DIR_NAMES, DIR_ARROWS, defaultRules, describeRules, editRules, matches, reasons, autoDecision, dirName, relText, statusLines, mapLines, stairsLine, nearbyLines, monLine, actions, safetyStop, autoBlock, bundleTitle, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
+  return { accountText, autoName, groupItems, bagCount, itemHint, itemValue, swapSlot, DIR_NAMES, DIR_ARROWS, defaultRules, describeRules, editRules, matches, reasons, autoDecision, dirName, relText, statusLines, mapLines, stairsLine, nearbyLines, attackReach, monLine, actions, safetyStop, autoBlock, bundleTitle, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = AgentCore;
