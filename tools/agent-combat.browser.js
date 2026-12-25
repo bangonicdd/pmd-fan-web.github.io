@@ -8,7 +8,7 @@ async function effectiveness(browser, lang, mode) {
   const page = await guest(browser, mode, lang);
   const ko = ['효과가 굉장했다!', '효과가 별로인 것 같다...'];
   const en = ["It's super effective!", "It's not very effective..."];
-  const expected = mode && lang === 'en' ? en : ko;
+  const expected = lang === 'en' ? en : ko;
   const outcomes = [];
   // Vine Whip against Squirtle, Bulbasaur and Rattata.
   for (const [i, sp] of [7, 1, 19].entries()) {

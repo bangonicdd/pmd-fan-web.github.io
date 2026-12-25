@@ -1264,12 +1264,7 @@ const Dungeon = (() => {
       if (r.crit) log(L('급소에 맞았다!', 'A critical hit!'), at, 'crit');
       // 급소는 분홍, 효과가 굉장하면 주황, 별로면 회청 (급소 + 굉장함은 둘 다 표시)
       const ec = r.crit ? (r.eff > 1 ? 'crit super' : 'crit') : r.eff > 1 ? 'super' : r.eff < 1 ? 'weak' : undefined;
-      const et = effText(r.eff);
-      if (et) {
-        const strong = r.eff > 1;
-        const text = agentMode() ? L(et, strong ? "It's super effective!" : "It's not very effective...") : et;
-        log(text, at, strong ? 'super' : 'weak');
-      }
+      const et = effText(r.eff); if (et) log(et, at, r.eff > 1 ? 'super' : 'weak');
       if (!logHook) log(L(`${jo(nm(tgt), '은')} ${total}의 데미지를 입었다.`, `${nm(tgt)} took ${total} damage.`) + (hits - blocked > 1 ? L(` (${hits - blocked}회)`, ` (${hits - blocked} hits)`) : ''), at, ec);
       if (total > 0) Sound.play(tgt.player ? 'hurt' : r.crit ? 'crit' : r.eff > 1 ? 'super' : r.eff < 1 ? 'weak' : 'hit', at);
       const hpBefore = tgt.hp;
