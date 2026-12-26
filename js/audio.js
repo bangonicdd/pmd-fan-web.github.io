@@ -38,7 +38,7 @@ const Sound = (() => {
     if (musicGain) musicGain.gain.value = mv;
     if (player && player.el) { player.el.volume = Math.min(1, mv); if (s.bgm === false) player.el.pause(); else if (unlocked && player.el.paused && !document.hidden) player.el.play().catch(() => {}); }
     if (s.bgm === false && player && player.src) stopFile(true);
-    else if (s.bgm !== false && !player && fileUrl && unlocked) playFile(fileUrl, fileKey);
+    else if (s.bgm !== false && !player && fileUrl && unlocked) playFile(fileUrl, fileKey, startAt);
     if (ac) {
       sfxBus.gain.value = s.sfx === false ? 0 : (s.sfxVol ?? 60) / 100 * 0.5;
       bgmBus.gain.value = s.bgm === false ? 0 : (s.bgmVol ?? 40) / 100 * 0.22;
@@ -186,6 +186,9 @@ const Sound = (() => {
   let uploadedKeys = new Set();
   let fileUrl = null, fileKey = null, player = null, seq = 0, previewing = false;
   let playTok = 0;   // 재생 요청 번호: 불러오는 사이에 새 요청이나 정지가 있으면 옛 요청은 소리를 내지 않는다
+  let startAt = 0;   // 불러오는 중인 파일을 틀기 시작할 위치 (초). 소리가 나기 시작하면 0
+  let resume = null;   // 전투 곡(수배범·도둑질·몬스터하우스)이 끝나면 이어서 틀 곡 { key, url, offset }
+  let specialReq = 0;   // 전투 곡 요청 번호: 파일을 찾는 사이에 다른 곡을 요청하면 옛 요청은 버린다
   // 불러온 파일은 용량이 커서 IndexedDB에 저장한다
   const IDB = {
     db: null,
@@ -287,6 +290,15 @@ const Sound = (() => {
   }
   const urlKey = {};
   const fileKeyOf = url => urlKey[url] || null;
+  // 지금 곡의 재생 위치 (초). 아직 불러오는 중이면 틀기 시작할 위치
+  function position() {
+    if (startAt || !player) return startAt;
+    if (player.el) return player.el.currentTime;
+    const t = player.from + ac.currentTime - player.at, L = player.loop || { start: 0, end: player.dur };
+    return t < L.end ? t : L.start + (t - L.start) % (L.end - L.start);
+  }
+  // 새 층: 지난 층에서 끊긴 위치는 버린다
+  function clearResume() { resume = null; startAt = 0; }
   // keep: 곡 정보는 남겨 두고 소리만 멈춘다 (배경음을 끈 경우)
   function stopFile(keep) {
     playTok++;
@@ -300,7 +312,7 @@ const Sound = (() => {
   // 파일 재생: 가능하면 Web Audio로 정확히 루프, 안 되면(file:// 로 연 경우) audio 요소로 루프 지점에서 되감기
   async function playFile(url, key, offset = 0) {
     stopFile();
-    fileUrl = url; fileKey = key;
+    fileUrl = url; fileKey = key; startAt = offset;
     if (!unlocked || set().bgm === false || !ctx()) return;   // 나중에 unlock/refresh에서 다시 시작
     const my = seq, tok = ++playTok;
     if (canFetch(url)) {
@@ -312,19 +324,24 @@ const Sound = (() => {
         src.buffer = buf; src.loop = true;
         if (L) { src.loopStart = L.start; src.loopEnd = L.end; }
         src.connect(musicGain);
-        player = { src, loop: L, dur: buf.duration, tags };
+        const from = Math.min(startAt, buf.duration - 0.05);
+        startAt = 0;
+        player = { src, loop: L, dur: buf.duration, tags, from, at: ac.currentTime };
         refresh();
-        src.start(0, Math.min(offset, buf.duration - 0.05));
+        src.start(0, from);
         return;
       } catch (e) { /* 디코딩 실패 → audio 요소로 */ }
+      if (my !== seq || tok !== playTok) return;
     }
     const el = new Audio(url);
     player = { el, loop: null };
     el.addEventListener('loadedmetadata', () => {
       const L = loopFor(key, null, el.duration);
-      player && player.el === el && (player.loop = L, player.dur = el.duration);
       el.loop = !L;
-      if (offset) el.currentTime = offset;
+      if (!player || player.el !== el) return;
+      player.loop = L; player.dur = el.duration;
+      if (startAt) el.currentTime = Math.min(startAt, el.duration - 0.05);
+      startAt = 0;
     }, { once: true });
     el.addEventListener('ended', () => { if (player && player.el === el && player.loop) { el.currentTime = player.loop.start; el.play().catch(() => {}); } });
     player.timer = setInterval(() => {
@@ -337,14 +354,17 @@ const Sound = (() => {
 
   // 장소별 배경음. 같은 곡이면 이어서 튼다. 음악 파일이 있으면 파일, 없으면 합성
   async function bgm(key, o = {}) {
+    specialReq++;
     if (want && want.key === key) return;
+    const back = want && want.o.battle && resume && resume.key === key ? resume : null;   // 전투 곡이 끝나고 원래 곡으로
+    if (!o.battle) resume = null;
     want = { key, o };
     const my = ++seq;
     stopLoop();
     let url = null;
     for (const f of o.files || []) { url = await findFile(f); if (url) break; }
     if (my !== seq) return;          // 그 사이에 다른 곡으로 바뀜
-    if (url) { stopLoop(); playFile(url, fileKeyOf(url)); return; }
+    if (url) { stopLoop(); playFile(url, fileKeyOf(url), back && back.url === url ? back.offset : 0); return; }
     stopFile();
     if (unlocked) startLoop();
   }
@@ -391,9 +411,14 @@ const Sound = (() => {
   const dailyFiles = seed => { const ids = DUNGEONS.filter(d => !d.daily && !d.endless).map(d => d.id), k = seed % ids.length; return [...ids.slice(k), ...ids.slice(0, k), 'dungeon']; };
   const dungeon = dg => bgm('dg:' + dg.id + (dg.daily ? dg.seed : ''), { mode: MOODS[dg.id] || 'major', files: dg.daily ? dailyFiles(dg.seed >>> 0) : [dg.id, ...((window.MUSIC_ALIAS || {})[dg.id] ? [window.MUSIC_ALIAS[dg.id]] : []), 'dungeon'] });
   // 특별한 순간의 곡 (수배범·도둑질·몬스터하우스·이야기): 파일이 있을 때만 틀고, 없으면 fallback (합성 배경음으로 바꾸지 않는다)
+  // 끝나면 원래 곡을 끊긴 곳부터 잇도록 위치를 적어 둔다. 전투 곡끼리 바뀔 때는 처음 적은 위치를 지킨다
   async function special(key, fallback) {
+    const my = ++specialReq;
     const url = await findFile(key);
-    if (url) bgm('sp:' + key, { files: [key] }); else if (fallback) fallback();
+    if (my !== specialReq) return;
+    if (!url) { if (fallback) fallback(); return; }
+    if (want && !want.o.battle && fileUrl && !previewing) resume = { key: want.key, url: fileUrl, offset: position() };
+    bgm('sp:' + key, { files: [key], battle: true });
   }
   // 이야기 장면 동안만 잠깐 다른 곡: 끝나면 원래 곡으로 (그 사이에 다른 곡으로 바뀌었으면 그대로 둔다)
   async function scene(key) {
@@ -434,5 +459,5 @@ const Sound = (() => {
   }
   ['pointerdown', 'keydown'].forEach(ev => window.addEventListener(ev, unlock, { capture: true }));
 
-  return { play, bgm, title, town, dungeon, boss, special, scene, fanfare, refresh, importMusic, removeMusic, loopInfo, previewLoop, endPreview, setLoop, get uploaded() { return uploadedKeys; }, get playingFile() { return fileUrl; }, get player() { return player; } };
+  return { play, bgm, title, town, dungeon, boss, special, clearResume, scene, fanfare, refresh, importMusic, removeMusic, loopInfo, previewLoop, endPreview, setLoop, get uploaded() { return uploadedKeys; }, get playingFile() { return fileUrl; }, get player() { return player; } };
 })();

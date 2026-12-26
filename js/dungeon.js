@@ -520,6 +520,7 @@ const Dungeon = (() => {
     untransform(run.p); (run.party || []).forEach(untransform);   // 괴짜: 지난 층의 변신을 푼다 (이 층에서 처음 만나는 적으로 다시)
     const dg = endlessFloorDg(dungeonById(run.dungeon));   // 끝없는 던전: 층마다 다른 던전의 풍경·타입
     const bossFloor = isBossFloor(dg, run.floor) && run.bossDone !== run.floor;   // 이미 쓰러뜨린 보스 층을 이어서 하면 보스 없이 (새로고침으로 보스를 다시 잡지 못하게)
+    Sound.clearResume();
     if (bossFloor) Sound.boss(); else Sound.dungeon(dg);
     Progress.seedFloor(run);   // 오늘의 도전: 날짜+층으로 맵 고정
     const m = bossFloor ? genBossMap() : genMap();
