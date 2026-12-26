@@ -4,6 +4,71 @@ const assert = require('node:assert/strict');
 const { guest } = require('./agent-guest');
 const { chromium } = require('playwright-core');
 
+async function manualFacing(browser, mode) {
+  const page = await guest(browser, mode, 'en');
+  const press = key => page.keyboard.press(key);
+  const layout = scenario => page.evaluate(scenario => {
+    // Flower Paradise 12F. The closer Beautifly competes with Breloom
+    // for Lucario's Aura Sphere. Keep both in place for the next turn.
+    const turn = setup(), d = Dungeon.floor;
+    d.dg = dungeonById('flower');
+    Object.assign(Dungeon.run, { dungeon: d.dg.id, floor: 12 });
+    Object.assign(d.player, makeCreature(448, 28, { player: true, moves: [98, 232, 526, 396] }),
+      { x: 17, y: 20, dir: 0, belly: 100 });
+    for (const [sp, x, y] of [[286, 20, 20], [267, 19, 18]])
+      d.mons.push(Object.assign(makeCreature(sp, 25), { x, y, hp: 400, maxhp: 400, skipTurn: 3 }));
+    if (scenario === 'wall') d.tiles[20 * d.w + 18] = 0;
+    if (scenario === 'hidden') d.visible[20 * d.w + 20] = 0;
+    if (scenario === 'confused') Object.assign(d.player, { status: 'cnf', statusT: 5 });
+    window.random ??= Math.random;
+    Math.random = () => 0.6;
+    return turn;
+  }, scenario);
+  const check = async (turn, expected) => {
+    await page.waitForFunction(t => Dungeon.agent.idle() && Dungeon.floor.turn === t + 1, turn);
+    assert.deepEqual(await page.evaluate(() => Dungeon.floor.mons.map(m => m.hp < 400)), expected);
+  };
+  const east = [true, false], northeast = [false, true];
+  let turn = await layout();
+  await press('Shift+d');
+  await press('4');
+  await check(turn, northeast);
+  if (mode) {
+    await page.getByRole('button', { name: 'Automation rules' }).click();
+    await page.getByRole('checkbox', { name: 'Prefer manual facing' }).check();
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    turn = await layout();
+    await press('Shift+d');
+    await press('4');
+    await check(turn, east);
+    await page.evaluate(() => { Dungeon.floor.visible.fill(1); Dungeon.floor.mons[0].hp = 400; });
+    await press('4');
+    await check(turn + 1, northeast);
+    for (const scenario of ['same', 'explicit', 'wall', 'hidden', 'confused', 'blocked step', 'floor']) {
+      turn = await layout(scenario);
+      if (scenario === 'blocked step') {
+        await page.evaluate(() => { Dungeon.floor.tiles[20 * Dungeon.floor.w + 18] = 0; });
+        await press('d');
+        await page.waitForFunction(() => Dungeon.floor.player.dir === 2);
+        await page.evaluate(() => { Dungeon.floor.tiles[20 * Dungeon.floor.w + 18] = 1; });
+      } else {
+        if (scenario === 'same') await page.evaluate(() => { Dungeon.floor.player.dir = 2; });
+        assert.equal(await page.evaluate(() => act('face', { dir: 2 }).ok), true);
+      }
+      if (scenario === 'floor') {
+        await page.evaluate(() => { Math.random = window.random; Dungeon.enter({ ...Dungeon.run, floor: 13 }); });
+        await page.waitForFunction(() => Dungeon.agent.idle());
+        turn = await layout();
+        await page.evaluate(() => { Dungeon.floor.player.dir = 2; });
+        assert.equal(await page.evaluate(() => state().automation.rules.preferManualFacing.enabled), true);
+      }
+      assert.equal(await page.evaluate(explicit => act('skill', explicit ? { slot: 3, dir: 3 } : { slot: 3 }).ok, scenario === 'explicit'), true);
+      await check(turn, scenario === 'same' ? east : northeast);
+    }
+  }
+  await page.close();
+}
+
 async function test(browser) {
   const page = await guest(browser, true, 'en');
   const run = fn => page.evaluate(fn);
@@ -254,6 +319,9 @@ async function test(browser) {
   const ko = await guest(browser, true, 'ko');
   await ko.getByRole('button', { name: '자동 행동 규칙' }).click();
   await ko.getByRole('checkbox', { name: '독 피해 무시' }).check();
+  await ko.getByRole('checkbox', { name: '화상 피해 무시' }).check();
+  await ko.getByRole('checkbox', { name: '수동 방향 우선' }).check();
+  await ko.getByRole('checkbox', { name: /아는 함정 위 도구 건너뛰기/ }).check();
   assert.equal(await ko.evaluate(() => state().automation.draft.ignorePoisonDamage.enabled), true);
   await ko.getByRole('button', { name: '취소', exact: true }).click();
   assert.equal(await ko.evaluate(() => state().automation.rules.ignorePoisonDamage.enabled), false);
@@ -283,5 +351,9 @@ async function test(browser) {
 
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
-  try { await test(browser); } finally { await browser.close(); }
+  try {
+    for (const mode of [true, false]) await manualFacing(browser, mode);
+    console.log('Manual facing, one-turn expiry, fallbacks, explicit aim and ordinary auto-aim passed');
+    await test(browser);
+  } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

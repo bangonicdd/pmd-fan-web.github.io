@@ -2238,7 +2238,10 @@ const Game = (() => {
       perUnit,
       onOpen: (box, m) => {
         inp = box.querySelector('.cnt-n');
-        if (window.AGENT_MODE && perUnit) inp.setAttribute('aria-label', quantityLabel || L('구입 수량', 'Purchase quantity'));
+        if (window.AGENT_MODE && perUnit) {
+          inp.setAttribute('aria-label', quantityLabel || L('구입 수량', 'Purchase quantity'));
+          AgentTown.bindQuantity(m, inp);
+        }
         const out = box.querySelector('.cnt-sum');
         const upd = () => {
           if (window.AGENT_MODE && perUnit) {
@@ -3815,25 +3818,37 @@ const Game = (() => {
     return h;
   }
 
-  function redeemReviverVoucher() {
+  const vouchers = new Map([
+    ['CLAUDEREVIVER1', {
+      id: 'agm5-reviver', title: L('부활씨 교환권', 'Reviver Seed voucher'),
+      receipt: L('부활씨 1개를 창고에 넣었습니다.', 'Sent 1 Reviver Seed to Storage.'),
+      // Keep the seed even when auto-sell is enabled.
+      grant: () => storageRoom('reviver', 1) && { storage: { ...save.storage, reviver: (save.storage.reviver || 0) + 1 } },
+    }],
+    ['CLAUDETICKETS10', {
+      id: 'agm-20261226-tickets', title: L('티켓 교환권', 'Ticket voucher'),
+      receipt: L('티켓 10장을 받았습니다.', 'Received 10 tickets.'),
+      grant: () => ({ tickets: (save.tickets || 0) + 10 }),
+    }],
+  ]);
+
+  function redeemVoucher({ id, title, receipt, grant }) {
     if (!inTown() || Dungeon.run || UI.isOpen()) return;
-    const id = 'agm5-reviver', got = save.giftsGot || [];
-    const title = L('부활씨 교환권', 'Reviver Seed voucher');
+    const got = save.giftsGot || [];
     if (got.includes(id)) return UI.alert(title, L('<p>이미 사용한 교환권입니다.</p>', '<p>This voucher has already been redeemed.</p>'));
-    if (!storageRoom('reviver', 1)) return UI.alert(title, L('<p>창고에 한 칸을 비운 뒤 다시 입력해 주세요.</p>', '<p>Free one slot in Storage and try again.</p>'));
-    // Like other gifts, keep the item even when auto-sell is enabled.
-    const storage = { ...save.storage, reviver: (save.storage.reviver || 0) + 1 };
-    if (!writeSave({ storage, giftsGot: [...got, id] }))
+    const reward = grant();
+    if (!reward) return UI.alert(title, L('<p>창고에 한 칸을 비운 뒤 다시 입력해 주세요.</p>', '<p>Free one slot in Storage and try again.</p>'));
+    if (!writeSave({ ...reward, giftsGot: [...got, id] }))
       return UI.alert(title, L('<p>저장하지 못했습니다. 교환권은 다시 사용할 수 있습니다.</p>', '<p>Could not save. You can try this voucher again.</p>'));
     renderTown();
-    const receipt = L('부활씨 1개를 창고에 넣었습니다.', 'Sent 1 Reviver Seed to Storage.');
     UI.onAgentReward?.('voucher', receipt);
     return UI.alert(title, `<p>${receipt}</p>`);
   }
 
   async function enterCode() {
     const code = document.getElementById('code-input')?.value || '';
-    if (code.toUpperCase().replace(/[\s-]/g, '') === 'CLAUDEREVIVER1') return redeemReviverVoucher();
+    const voucher = vouchers.get(code.toUpperCase().replace(/[\s-]/g, ''));
+    if (voucher) return redeemVoucher(voucher);
     const d = Codes.decode(code);
     if (d.error) { UI.alert(L('코드 오류', 'Code error'), `<p>${esc(d.error)}</p>`); return; }
     if (d.type === 'sos') return acceptSOS(d);

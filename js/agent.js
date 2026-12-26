@@ -177,10 +177,13 @@ const AgentView = (() => {
       if (v.auto) return reject(L(`자동 행동(${AgentCore.autoName(v.auto)}) 중이다 (멈추기를 먼저)`, `Automatic play (${v.auto}) running. Stop it first.`));
       return reject(L('앞 행동을 처리하는 중이다', 'Still processing the previous action'));
     }
+    const previous = lastBundle;
     const r = D().perform(act);
     if (!r.ok) return reject(r.why);
     if (act.t !== 'stop') markInput(mark);
-    return done(r.why || (r.noTurn ? L('턴을 쓰지 않았다', 'No turn spent') : L('받아들였다', 'Accepted')));
+    if (r.why) return done(r.why);
+    if (r.noTurn) return done(L('턴을 쓰지 않았다', 'No turn spent'));
+    return done(lastBundle && lastBundle !== previous ? turnResult() : L('받아들였다', 'Accepted'));
   }
   function turnLabel(s, action) {
     const { t, slot, mode, dir } = action;
@@ -194,6 +197,11 @@ const AgentView = (() => {
       if (mode === 'pick') return L(`${s.foot.name} 줍기`, `Pick up ${s.foot.name}`);
     }
     if (t === 'item') {
+      const hit = mode === 'throw' && s.dirs[s.me.dir]?.throwHit;
+      if (hit?.hostile) {
+        const target = `${hit.name} E${hit.id}`, name = s.bag[slot]?.name;
+        return L(`${name} 던지기 → ${target}`, `Throw ${name} at ${target}`);
+      }
       const verb = L({ use: '사용', throw: '던지기', drop: '내려놓기' }, { use: 'Use', throw: 'Throw', drop: 'Drop' });
       return `${verb[mode] || mode} ${s.bag[slot]?.name || ''}`;
     }
@@ -201,9 +209,9 @@ const AgentView = (() => {
   }
   function recordTurn(before, action, autoKind) {
     const mark = boundary();
-    const start = fullLog.length, label = turnLabel(before, action);
+    const start = fullLog.length, attempt = turnLabel(before, action);
     const previousMoves = learnedMoves.length;
-    return after => {
+    return (after, blockedBy) => {
       if (!before.auto) markInput(mark);
       // A one-turn automatic fight also has no active sequence in before.auto.
       if (!autoKind) panel.querySelector('#agent-full-log')?.removeAttribute('open');
@@ -215,10 +223,16 @@ const AgentView = (() => {
       logN = start;
       const result = AgentCore.bundle(before, after, entries);
       if (!result.summary.length) result.summary.push(`(${after.me.x},${after.me.y}) · HP ${after.me.hp}/${after.me.maxhp}`);
+      let label = attempt;
+      if (blockedBy) {
+        const reason = L({ par: '마비', flinch: '풀죽음', slp: '잠듦', frz: '얼음', recharge: '반동', truant: '게으름' },
+          { par: 'Paralysis', flinch: 'Flinch', slp: 'Sleep', frz: 'Freeze', recharge: 'Recharge', truant: 'Truant' })[blockedBy];
+        label = L(`행동 불가 (${reason}) · 한 턴 소모`, `Couldn't act (${reason}) · turn spent`);
+      }
       lastBundle = { label, turn: after.turn, floor: after.floor, ...result };
       bundleHints = entries.map(e => e.hint);
       const stamp = (text, hint) => fullLog.push({ text, hint, turn: after.turn, floor: after.floor, n: logN++ });
-      stamp(`${before.me.name} · ${label}`);
+      stamp(`${before.me.name} · ${attempt}`);
       for (const e of entries) stamp(e.text, e.hint);
       for (const text of result.summary) stamp(text);
       if (!after.auto) requestRefresh();
@@ -226,10 +240,11 @@ const AgentView = (() => {
   }
   function reject(why) { lastResult = `${L('거절', 'Rejected')}: ${why}`; renderKey = ''; render(true); return { ok: false, why }; }
   function done(msg) { lastResult = msg; renderKey = ''; render(true); return { ok: true, why: msg }; }
+  function turnResult() { return `${L('받아들였다', 'Accepted')} · ${lastBundle.label}`; }
   function recordKey(key, { turn, auto, result, why }) {
     if (why) result = `${L('거절', 'Rejected')}: ${AgentCore.plain(why)}`;
     else if (auto) result = L(`${AgentCore.autoName(auto)} 시작`, `Started ${AgentCore.autoName(auto)}`);
-    else if (turn != null) result = `${L('받아들였다', 'Accepted')} · ${lastBundle.label}`;
+    else if (turn != null) result = turnResult();
     lastResult = `${key} · ${result}`;
     requestRefresh();
   }
@@ -241,9 +256,9 @@ const AgentView = (() => {
     ? `<span role="group" title="${esc(hint)}" aria-description="${esc(hint)}">${esc(line)}</span>`
     : esc(line);
   const nearbyHtml = (s, info) => `<pre>${AgentCore.nearbyLines(s, info, hintLine).join('\n')}</pre>`;
-  // Counts, slots and targets can all change during a throw. Retain only
-  // the item IDs of open pickers while the processing screen replaces them.
+  // Keep open pickers by item ID and focus by item and enemy ID across turns.
   const openThrows = new Set();
+  let focusedThrow = null;
   function actButtons(acts, s) {
     const groups = [], pickers = new Map();
     for (const id of openThrows) if (!s.bag.some(b => b.id === id)) openThrows.delete(id);
@@ -265,7 +280,9 @@ const AgentView = (() => {
         : L('한 턴 기다립니다.', 'Wait one turn.');
       const tooltip = hint ? ` title="${esc(hint)}" aria-description="${esc(hint)}"` : '';
       const name = a.picker ? ` aria-label="${esc(a.label)}"` : '';
-      return `<button type="button" data-agent-act="${esc(JSON.stringify(a.act))}"${name}${tooltip}${a.disabled ? ' disabled' : ''}>${esc(a.label)}</button>${a.disabled ? ` <span class="why">${L('못 함', 'Unavailable')}: ${esc(a.why)}</span>` : ''}`;
+      const hit = a.act.t === 'throw' && s.dirs[a.act.dir].throwHit;
+      const target = hit?.hostile ? ` data-throw-target="${hit.id}"` : '';
+      return `<button type="button" data-agent-act="${esc(JSON.stringify(a.act))}"${name}${target}${tooltip}${a.disabled ? ' disabled' : ''}>${esc(a.label)}</button>${a.disabled ? ` <span class="why">${L('못 함', 'Unavailable')}: ${esc(a.why)}</span>` : ''}`;
     }
     function row(a) {
       if (a.act.t === 'inspect') return `<li><form id="agent-inspect">
@@ -344,14 +361,13 @@ const AgentView = (() => {
   }
   function ruleForm(auto) {
     const check = (key, label, on) => `<label><input type="checkbox" data-key="${key}"${on ? ' checked' : ''}> ${esc(label)}</label>`;
-    const fields = auto.definitions.map(({ id, label, min, max, actions }) => {
+    const fields = auto.definitions.map(({ id, label, hint, min, max, actions }) => {
       const rule = auto.draft[id];
       const number = min == null ? '' : `<input type="number" required data-key="value" min="${min}" max="${max}" value="${rule.value}" aria-label="${esc(label)}">`;
       const targets = actions.map(k => rule.actions ? check(k, AgentCore.autoName(k), rule.actions[k]) : AgentCore.autoName(k)).join(' · ');
-      if (id === 'ignorePoisonDamage') return `<fieldset data-id="${id}">
+      if (!rule.response) return `<fieldset data-id="${id}">
         ${check('enabled', label, rule.enabled)}
-        <div>${L('독으로 HP는 계속 줄어듭니다. 다른 피해나 HP 기준으로는 멈춥니다.',
-          'Poison still drains HP. Other damage and HP limits can still stop automatic play.')}</div>
+        <div>${esc(hint)}</div>
         <div>${L('적용 대상', 'Applies to')} · ${targets}</div></fieldset>`;
       return `<fieldset data-id="${id}"><legend>${esc(label)}</legend>
         ${check('enabled', L('사용', 'Enabled'), rule.enabled)} ${number}
@@ -359,7 +375,8 @@ const AgentView = (() => {
           <option value="stop">${L('자동 행동 멈추기', 'Stop automatic play')}</option>
           <option value="popup"${rule.response === 'popup' ? ' selected' : ''}>${L('일시 정지 및 알림 표시', 'Pause and show a popup')}</option>
         </select></label><div>${L('적용 대상', 'Applies to')} · ${targets}</div>
-        ${id === 'fullBag' ? swapForm(rule, auto.swapChoices) : ''}</fieldset>`;
+        ${id === 'fullBag' ? check('skipKnownTraps', L('아는 함정 위 도구 건너뛰기', 'Skip items on known traps'), rule.skipKnownTraps)
+          + L(' (탐색만)', ' (Explore only)') + swapForm(rule, auto.swapChoices) : ''}</fieldset>`;
     });
     return `<p>${L('새로고침하면 기본값으로 돌아갑니다. 알림은 직접 조작도 멈춥니다. 기술 필터는 안전한 행동이 없을 때만 멈춥니다.',
       'Reloading restores defaults. Popups also pause manual input. Move filters stop play only when no safe action remains.')}</p>
@@ -375,7 +392,7 @@ const AgentView = (() => {
         const key = input.dataset.key;
         if (key === 'value') patch.value = input.valueAsNumber;
         else if (key === 'response') patch.response = input.value;
-        else if (key === 'enabled' || key === 'keepOne') patch[key] = input.checked;
+        else if (key === 'enabled' || key === 'keepOne' || key === 'skipKnownTraps') patch[key] = input.checked;
         else (patch.actions ??= {})[key] = input.checked;
       }
     }
@@ -485,6 +502,19 @@ const AgentView = (() => {
     return `<details class="agent-shortcuts"><summary>${esc(title)}</summary>${pre(lines)}</details>`;
   }
   let renderedTop = null, renderedSave = null, focusedTown = '';
+  function rescueHint(s) {
+    const adjacent = s.mons.filter(m => m.rescue && m.dist === 1);
+    const npc = adjacent.find(m => s.dirs[m.dir].diag) || adjacent[0];
+    if (!npc) return '';
+    const dir = AgentCore.dirName(npc.dir);
+    const key = keysOf('auto', Game.save.settings.keys || {}).find(code => code !== 'Tab');
+    const move = s.dirs[npc.dir].diag
+      ? L(`${dir}쪽으로 이동해 ${npc.name} 구조`, `Move ${dir} to rescue ${npc.name}`)
+      : L(`${dir}쪽 ${npc.name} 구조 · 벽 모서리를 돌아가세요`, `${npc.name} is ${dir} · Go around the corner to rescue`);
+    const explore = s.automation.decisions.explore;
+    return key && npc.rescueNoted && !explore.switching && !explore.why
+      ? move + L(` · ${keyLabel(key)}로 계속 탐색`, ` · ${keyLabel(key)} to keep exploring`) : move;
+  }
   function render(force) {
     if (!panel) return;
     const v = view();
@@ -508,7 +538,8 @@ const AgentView = (() => {
     const pickingTile = v.snap?.pickingTile && !panel.querySelector('#agent-inspect');
     panel.classList.toggle('has-dialog', !!v.modal);
     panel.classList.toggle('full', v.inDungeon && !v.modal);
-    const sig = AgentCore.signal(v) + (v.snap ? ` · HP ${v.snap.me.hp}/${v.snap.me.maxhp}` : '');
+    const hint = v.snap && v.idle && !v.modal && rescueHint(v.snap);
+    const sig = AgentCore.signal(v) + (v.snap ? ` · HP ${v.snap.me.hp}/${v.snap.me.maxhp}` : '') + (hint ? ` · ${hint}` : '');
     const parts = [`<div class="agent-signal" role="status" aria-live="polite">${esc(sig)}${lastResult ? ` · ${L('마지막 입력', 'Last input')}: ${esc(lastResult)}` : ''}</div>`];
     parts.push(shortcuts);
     if (v.inDungeon) {
@@ -543,6 +574,13 @@ const AgentView = (() => {
       parts.push(eventsBlock());
     }
     const scroll = panel.scrollTop, editing = document.activeElement?.id === 'agent-quantity';
+    // The buttons disappear while the turn resolves. Match by item and
+    // visible enemy, since both the bag slot and direction can change.
+    const active = document.activeElement;
+    if (!v.snap || v.modal || v.auto || v.dead || v.snap.automation.popup || v.snap.automation.draft) focusedThrow = null;
+    else if (active.dataset.throwTarget) {
+      focusedThrow = { item: active.closest('details').dataset.throwId, target: active.dataset.throwTarget };
+    } else if (active !== document.body) focusedThrow = null;
     if (document.activeElement?.closest('#agent-town')) focusedTown = document.activeElement.id;
     else if (!v.town || (!v.modal && document.activeElement !== document.body && !document.activeElement?.closest('#agent-actions'))) focusedTown = '';
     const showKeys = panel.querySelector('.agent-shortcuts')?.open;
@@ -551,6 +589,12 @@ const AgentView = (() => {
     if (showKeys && shortcuts && !v.modal) panel.querySelector('.agent-shortcuts').open = true;
     showRules(v.snap?.automation, v.snap?.automation?.popup ? AgentCore.actions(v.snap) : []);
     AgentTown.afterRender(panel, editing);
+    if (focusedThrow && v.idle) {
+      const buttons = panel.querySelectorAll('details[open][data-throw-id] button[data-throw-target]:enabled');
+      [...buttons].find(b => b.dataset.throwTarget === focusedThrow.target &&
+        b.closest('details').dataset.throwId === focusedThrow.item)?.focus({ preventScroll: true });
+      focusedThrow = null;
+    }
     if (!v.modal && focusedTown) {
       document.getElementById(focusedTown)?.focus({ preventScroll: true });
       focusedTown = '';
@@ -641,10 +685,13 @@ const AgentView = (() => {
       let act; try { act = JSON.parse(b.dataset.agentAct); } catch (err) { return; }
       perform(act);
     });
+    // Require a fresh press across alerts, departures and throw picker redraws.
+    const pressed = new Set(), held = new Set();
     Dungeon.agent.setTurnHook(recordTurn);
     Dungeon.agent.setInputHooks(markInput, requestRefresh, recordKey);
     Dungeon.agent.setLogHook((e, detail) => {
       if (logRun !== Dungeon.run) {
+        for (const code of pressed) held.add(code);
         fullLog.length = logN = logMark = 0;
         logRun = Dungeon.run;
         lastBundle = null;
@@ -653,6 +700,7 @@ const AgentView = (() => {
         logFloor = Dungeon.floor;
         lastBundle = null;
         openThrows.clear();
+        focusedThrow = null;
         learnedMoves = [];
         const st = logFloor.stairs;
         const known = st && !logFloor.stairsHidden && logFloor.explored[st.y * logFloor.w + st.x];
@@ -662,15 +710,14 @@ const AgentView = (() => {
       if (detail?.learned) learnedMoves.push(detail.learned);
       fullLog.push({ text: AgentCore.plain(e.text), turn: e.turn, floor: e.floor, n: logN++, defeated: detail?.defeated, hint: detail?.hint });
     });
-    // A key held across an alert must be released before it can act again.
-    const pressed = new Set(), held = new Set();
     document.addEventListener('focusin', e => {
       if (ruleDialog?.contains(e.target)) for (const code of pressed) held.add(code);
     });
     window.addEventListener('keydown', e => {
       if (!e.repeat) { pressed.add(e.code); held.delete(e.code); }
-      if (ruleDialog) held.add(e.code);
-      if (e.repeat && held.has(e.code) && (!ruleDialog || ['Enter', 'NumpadEnter', 'Space'].includes(e.code))) {
+      const activate = ['Enter', 'NumpadEnter', 'Space'].includes(e.code);
+      if (ruleDialog || (activate && e.target?.closest?.('[data-throw-id] button'))) held.add(e.code);
+      if (e.repeat && held.has(e.code) && (!ruleDialog || activate)) {
         e.preventDefault();
         e.stopImmediatePropagation();
       }

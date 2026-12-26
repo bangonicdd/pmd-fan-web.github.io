@@ -15,7 +15,7 @@ const AgentCore = (() => {
   const RANGE_NAMES = tr({ f: '앞 1칸', p: '직선', r: '주변 3칸', s: '자신' }, { f: 'Front 1', p: 'Line', r: 'Radius 3', s: 'Self' });
 
   const dirName = d => (d == null ? '' : DIR_NAMES[d]);
-  const autoName = kind => tr({ explore: '탐색', fight: '전투', travel: '이동', rest: '휴식' }[kind] || kind, kind);
+  const autoName = kind => tr({ explore: '탐색', fight: '전투', travel: '이동', rest: '휴식', skill: '기술' }[kind] || kind, kind);
   // 상대 위치: dx>0 오른쪽(동), dy>0 아래(남)
   function relText(dx, dy) {
     if (!dx && !dy) return tr('같은 칸', 'same tile');
@@ -126,7 +126,8 @@ const AgentCore = (() => {
     const alignment = (m.aligned ?? m.inLine)
       ? `${tr('내 공격 직선 위', 'On your attack line')} ${dirName(m.dir)} (${tr('일반 직선 기술', 'standard line move')} ${reach(m.inLine, info.lineRange)}, ${tr('던지기', 'throw')} ${reach(m.throwReach, info.throwRange)})`
       : tr('내 공격 직선 밖', 'Off your attack line');
-    const tags = [statusText(m), m.napping ? tr('낮잠 (건드리지 않으면 계속 잠)', 'Napping until disturbed') : '',
+    const tags = [statusText(m), m.napping && m.status !== 'slp' ? tr('잠듦', 'Sleep') : '',
+      m.napping ? tr('낮잠 (건드리지 않으면 계속 잠)', 'Napping until disturbed') : '',
       m.outlaw ? tr('수배범', 'Outlaw') : '', alignment,
       hits.length ? `${tr('닿는 공격', 'Attacks in reach')} (${hits.join(', ')})` : '',
       blocked.length ? `${tr('벽 모서리에 막힘', 'Blocked by the corner')} (${blocked.join(', ')})` : '',
@@ -222,10 +223,10 @@ const AgentCore = (() => {
       } else if (c && c.ally) label = `${tr('자리 바꾸기', 'Swap places')} ${DIR_ARROWS[d.dir]} ${nm}: ${c.name}`;
       else if (c && c.npc) label = `${tr('말 걸기', 'Talk')} ${DIR_ARROWS[d.dir]} ${nm}: ${c.name}`;
       else if (d.wall) why = tr('벽', 'Wall');
-      else if (!d.diag) why = tr('벽 모서리라 대각선으로 못 감', 'A wall corner blocks the diagonal');
       else if (me.bound) why = `${tr('갇혀 있음', 'Bound')} (${turns(me.bound)})`;
       else if (!d.passable) why = d.liquid ? tr(`${d.liquid}라 못 들어감`, `Cannot enter ${d.liquid}`) : tr('못 감', 'Blocked');
       else if (c) why = tr(`${c.name}이(가) 막고 있음`, `Blocked by ${c.name}`);
+      if (!d.diag && !d.wall && !c?.hostile) why = tr('벽 모서리라 대각선으로 못 감', 'A wall corner blocks the diagonal');
       add(tr('이동', 'Move'), label, { t: 'move', dir: d.dir }, why);
     }
     const adj = s.dirs.filter(d => d.creature && d.creature.hostile && d.diag);
@@ -318,7 +319,9 @@ const AgentCore = (() => {
           add(group, autoName(kind) + tr(' · 알림 확인', ' · Show alert'), { t: 'reviewRules', kind });
       }
     }
-    s.dirs.forEach(d => add(tr('방향', 'Facing'), `${tr('방향만', 'Face')} ${DIR_ARROWS[d.dir]} ${dirName(d.dir)}${tr(' (턴 안 씀)', ' (no turn)')}`, { t: 'face', dir: d.dir }, d.dir === me.dir ? tr('이미 그쪽을 봄', 'Already facing this way') : ''));
+    // A fresh direction command can also confirm the leader's current aim.
+    const canReaim = auto?.rules?.preferManualFacing?.enabled;
+    s.dirs.forEach(d => add(tr('방향', 'Facing'), `${tr('방향만', 'Face')} ${DIR_ARROWS[d.dir]} ${dirName(d.dir)}${tr(' (턴 안 씀)', ' (no turn)')}`, { t: 'face', dir: d.dir }, d.dir === me.dir && !canReaim ? tr('이미 그쪽을 봄', 'Already facing this way') : ''));
     return out;
   }
 
@@ -326,10 +329,19 @@ const AgentCore = (() => {
   // are editable. Labels and supported actions always come from this page.
   const automatic = ['fight', 'explore', 'travel', 'rest'];
   const combat = ['fight', 'explore'];
+  const noncombat = ['explore', 'travel', 'rest'];
   const ruleInfo = {
     hp: { label: tr('HP 비율 이하 (%)', 'HP at or below (%)'), min: 0, max: 100, value: 40 },
     status: { label: tr('상태이상 (마비와 독 제외)', 'Status condition (except Paralysis and Poison)') },
-    ignorePoisonDamage: { label: tr('독 피해 무시', 'Ignore Poison damage'), actions: ['explore', 'travel', 'rest'] },
+    ignorePoisonDamage: { label: tr('독 피해 무시', 'Ignore Poison damage'), actions: noncombat, switchOnly: true,
+      hint: tr('독으로 HP는 계속 줄어듭니다. 다른 피해나 HP 기준으로는 멈춥니다.',
+        'Poison still drains HP. Other damage and HP limits can still stop automatic play.') },
+    ignoreBurnDamage: { label: tr('화상 피해 무시', 'Ignore Burn damage'), actions: noncombat, switchOnly: true,
+      hint: tr('전투 외에는 화상 상태와 화상 피해로 멈추지 않습니다. HP는 계속 줄며 다른 피해나 HP 기준으로는 멈춥니다.',
+        'Outside combat, Burn and its damage no longer stop automatic play. Burn still drains HP. Other damage and HP limits still apply.') },
+    preferManualFacing: { label: tr('수동 방향 우선', 'Prefer manual facing'), actions: ['skill'], switchOnly: true,
+      hint: tr('Shift + 방향키로 방향을 정하면 이번 턴에 기술이 그쪽의 보이는 적에게 닿을 때만 그 방향을 유지합니다.',
+        'After Shift + direction, keep that aim for this turn if the move can reach a visible enemy there.') },
     forced: { label: tr('모으기 또는 난동 중', 'Charging or rampaging') },
     sleeper: { label: tr('잠든 적과의 거리 이하 (대각선 포함, 탐색 다음 칸도 확인)', 'Sleeper within tiles (including diagonals and the next exploration step)'), min: 1, max: 99, value: 2 },
     exploreFight: { label: tr('자동 탐색이 전투로 전환될 때', 'Explore would start a fight'), actions: ['explore'] },
@@ -342,11 +354,11 @@ const AgentCore = (() => {
   };
   function defaultRules() {
     return Object.fromEntries(Object.entries(ruleInfo).map(([id, info]) => {
-      if (id === 'ignorePoisonDamage') return [id, { enabled: false }];
+      if (info.switchOnly) return [id, { enabled: false }];
       const rule = { enabled: id !== 'exploreFight', response: 'stop' };
       if (info.value != null) rule.value = info.value;
       if (id === 'hp' || id === 'fullBag') rule.actions = Object.fromEntries((info.actions || automatic).map(k => [k, true]));
-      if (id === 'fullBag') Object.assign(rule, { swapIds: [], keepOne: true });
+      if (id === 'fullBag') Object.assign(rule, { swapIds: [], keepOne: true, skipKnownTraps: false });
       return [id, rule];
     }));
   }
@@ -372,7 +384,7 @@ const AgentCore = (() => {
           rule.swapIds = [...new Set(value)];
           continue;
         }
-        if ((key === 'enabled' || key === 'keepOne') && typeof value !== 'boolean') return null;
+        if (typeof rule[key] === 'boolean' && typeof value !== 'boolean') return null;
         if (key === 'response' && !['stop', 'popup'].includes(value)) return null;
         if (key === 'value' && (!Number.isInteger(value) || value < info.min || value > info.max)) return null;
         rule[key] = value;
@@ -382,7 +394,7 @@ const AgentCore = (() => {
   }
   function describeRules() {
     return Object.entries(ruleInfo).map(([id, info]) => ({
-      id, label: info.label, min: info.min, max: info.max, actions: [...(info.actions || automatic)],
+      id, label: info.label, hint: info.hint, min: info.min, max: info.max, actions: [...(info.actions || automatic)],
     }));
   }
 
@@ -411,7 +423,8 @@ const AgentCore = (() => {
     const hp = rules.hp;
     if ((kind ? hp.actions[kind] : Object.values(hp.actions).some(Boolean)) && cur.hp * 100 <= cur.maxhp * hp.value)
       add('hp', `HP ${cur.hp}/${cur.maxhp} (${tr(hp.value + '% 이하', '≤ ' + hp.value + '%')})`);
-    if (cur.status && cur.status !== 'par' && cur.status !== 'psn') {
+    const ignoreBurn = cur.status === 'brn' && rules.ignoreBurnDamage.enabled && noncombat.includes(kind);
+    if (cur.status && cur.status !== 'par' && cur.status !== 'psn' && !ignoreBurn) {
       const label = base && cur.status !== base.status ? tr('새 상태이상', 'New condition') : tr('상태이상', 'Condition');
       add('status', `${label}: ${STATUS[cur.status] || cur.status}`, cur.status);
     }

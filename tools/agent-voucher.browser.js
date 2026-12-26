@@ -6,7 +6,10 @@ const { titlePage, enterTown } = require('./agent-guest');
 
 async function test(browser, lang, mode = true) {
   const page = await titlePage(browser, mode, lang);
-  const en = lang === 'en', voucher = 'CLAUDE-REVIVER-1';
+  const en = lang === 'en', voucher = 'CLAUDE-REVIVER-1', tickets = 'CLAUDE-TICKETS-10';
+  const used = en ? /already been redeemed/ : /이미 사용한 교환권/;
+  const ticketReceipt = en ? /10 tickets/ : /티켓 10장/;
+  const seedReceipt = en ? /1 Reviver Seed to Storage/ : /부활씨 1개를 창고에/;
   const missions = async () => {
     await enterTown(page);
     await page.locator(mode ? '#agent-town-mission' : '#town-tabs [data-tab="mission"]').click();
@@ -27,21 +30,21 @@ async function test(browser, lang, mode = true) {
     }
   };
   const inventory = () => page.evaluate(() => {
-    const read = s => [s.storage, s.money, s.bag, s.giftsGot];
+    const read = ({ storage, money, bag, giftsGot, tickets }) => ({ storage, money, bag, giftsGot, tickets });
     return [read(Game.save), read(JSON.parse(localStorage.getItem(SAVE_KEY)))];
   });
   await missions();
   await page.evaluate(() => {
-    Object.assign(Game.save, { storageMax: 1, storage: { reviver: 1 }, autoSell: ['reviver'] });
+    Object.assign(Game.save, { storageMax: 1, storage: { reviver: 1 }, autoSell: ['reviver'], tickets: 7 });
     Game.persist();
   });
   const before = await inventory();
   assert.deepEqual(before[0], before[1]);
   await check(voucher + '2', en ? /Code error/ : /코드 오류/);
+  await check(tickets + '2', en ? /Code error/ : /코드 오류/);
   await check(voucher, en ? /Free one slot in Storage/ : /창고에 한 칸/);
   assert.deepEqual(await inventory(), before);
   await page.evaluate(() => {
-    Game.save.storageMax = 2;
     const set = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, value) {
       if (key === SAVE_KEY) throw new DOMException('Test quota', 'QuotaExceededError');
@@ -49,26 +52,37 @@ async function test(browser, lang, mode = true) {
     };
     window.restoreWrites = () => { Storage.prototype.setItem = set; };
   });
-  await check(voucher, en ? /Could not save.*try/ : /저장하지 못했습니다.*다시/);
+  const failed = en ? /Could not save.*try/ : /저장하지 못했습니다.*다시/;
+  await check(tickets, failed);
+  await page.evaluate(() => { Game.save.storageMax = 2; });
+  await check(voucher, failed);
   assert.deepEqual(await inventory(), before);
-  await page.evaluate(() => restoreWrites());
-  await check(voucher, en ? /1 Reviver Seed to Storage/ : /부활씨 1개를 창고에/);
+  await page.evaluate(() => { restoreWrites(); Game.save.storageMax = 1; });
+  await check(tickets, ticketReceipt);
+  const credited = await inventory();
+  assert.deepEqual(credited[0], credited[1]);
+  assert.deepEqual(credited[0], { ...before[0], tickets: 17, giftsGot: [...before[0].giftsGot, 'agm-20261226-tickets'] });
+  await check('claude tickets 10', used);
+  assert.deepEqual(await inventory(), credited);
+  await page.evaluate(() => { Game.save.storageMax = 2; });
+  await check(voucher, seedReceipt);
   const after = await inventory();
   assert.deepEqual(after[0], after[1]);
-  assert.deepEqual(after[0][0], { reviver: 2 });
-  assert.deepEqual(after[0].slice(1, 3), before[0].slice(1, 3));
-  assert.equal(after[0][3].length, before[0][3].length + 1);
-  const used = en ? /already been redeemed/ : /이미 사용한 교환권/;
+  assert.deepEqual(after[0], { ...credited[0], storage: { reviver: 2 }, giftsGot: [...credited[0].giftsGot, 'agm5-reviver'] });
   await check('claude reviver 1', used);
   assert.deepEqual(await inventory(), after);
   await page.reload();
   await missions();
   await check(voucher, used);
+  await check(tickets, used);
   assert.deepEqual(await inventory(), after);
   if (mode) {
     const events = await page.evaluate(() => AgentMode.events());
-    assert.equal(events.filter(e => e.reward === 'voucher').length, 1);
-    assert.ok(!JSON.stringify(events).includes(voucher));
+    const receipts = events.filter(e => e.reward === 'voucher');
+    assert.equal(receipts.length, 2);
+    assert.match(receipts[0].text, ticketReceipt);
+    assert.match(receipts[1].text, seedReceipt);
+    assert.doesNotMatch(JSON.stringify(events), /claude[\s-]*(?:tickets[\s-]*10|reviver[\s-]*1)/i);
   }
 
   // Enter ordinary locally encoded rescue codes through the same field.
@@ -85,8 +99,22 @@ async function test(browser, lang, mode = true) {
   await submit(aok);
   assert.deepEqual(await page.evaluate(() => [Game.save.sos.revived.sp, Game.save.sos.thx]), [4, 'code']);
   assert.deepEqual(await inventory(), after);
+  // An older save can already have the seed receipt but no ticket balance.
+  await page.evaluate(() => {
+    Game.save.giftsGot = ['agm5-reviver'];
+    delete Game.save.tickets;
+    Game.persist();
+  });
+  await page.reload();
+  await missions();
+  await check(voucher, used);
+  await check(tickets, ticketReceipt);
+  const legacy = await inventory();
+  assert.deepEqual(legacy[0], legacy[1]);
+  assert.equal(legacy[0].tickets, 10);
+  assert.deepEqual(legacy[0].giftsGot, ['agm5-reviver', 'agm-20261226-tickets']);
   await page.close();
-  console.log(lang, mode ? 'text' : 'standard', 'voucher retry, single grant after reload, SOS and A-OK passed');
+  console.log(lang, mode ? 'text' : 'standard', 'ticket and seed retries, single grants after reload, SOS and A-OK passed');
 }
 
 (async () => {

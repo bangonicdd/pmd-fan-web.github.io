@@ -42,17 +42,19 @@ async function automatic(page, panel) {
   return results;
 }
 
-async function poisonDamage(page) {
+async function statusDamage(page, status) {
+  const name = status === 'psn' ? 'Poison' : 'Burn';
+  const id = 'ignore' + name + 'Damage';
   const button = name => page.getByRole('button', { name, exact: true });
-  const option = page.getByRole('checkbox', { name: 'Ignore Poison damage' });
-  const prepare = scenario => page.evaluate(scenario => {
+  const option = page.getByRole('checkbox', { name: 'Ignore ' + name + ' damage' });
+  const prepare = scenario => page.evaluate(({ scenario, status }) => {
     const turn = setup(scenario === 'hp' ? 45 : 100, 100);
     const d = Dungeon.floor;
     Math.random = () => 0.4;
     d.stairs.x = 16;
-    Object.assign(d.player, { status: 'psn', statusT: 5, stTick: 0 });
+    Object.assign(d.player, { status, statusT: 5, stTick: 0 });
     if (scenario === 'attack') {
-      // A delayed 1 HP hit on the first Poison tick is offset by regeneration.
+      // A delayed 1 HP hit on the first damage tick is offset by regeneration.
       // No visible enemy can interrupt the command and hide a failed damage stop.
       const user = Object.assign(makeCreature(7, 1), { x: 1, y: 1 });
       d.delayed.push({ user, t: d.player, at: turn + 2, move: { ...DATA.moves[33], p: 1 } });
@@ -61,26 +63,40 @@ async function poisonDamage(page) {
       const m = enemy(2, 0, true);
       d.visible[m.y * d.w + m.x] = 0;
     }
-    return { turn, mark: Dungeon._log.length };
-  }, scenario);
+    return { turn, mark: Dungeon._log.length, status };
+  }, { scenario, status });
   const results = async start => {
     await page.waitForFunction(turn => Dungeon.agent.idle() && Dungeon.floor.turn > turn, start.turn);
-    return page.evaluate(({ turn, mark }) => {
+    return page.evaluate(({ turn, mark, status }) => {
       const log = Dungeon._log.slice(mark).map(e => e.text);
       const { me, lastAuto, lastBundle } = state();
       return { turns: Dungeon.floor.turn - turn, spent: lastAuto?.turns, hp: me.hp, lines: lastBundle.lines,
-        ticks: log.filter(line => line.startsWith(STATUS_NAMES.psn + ' →') && line.includes('damage 7')).length,
-        stopped: log.filter(line => line.includes('Poison drained HP')).length, log: log.join('\n') };
+        ticks: log.filter(line => line.startsWith(STATUS_NAMES[status] + ' →') && line.includes('damage 7')).length,
+        stopped: log.filter(line => line.includes('drained HP')).length, log: log.join('\n') };
     }, start);
   };
+  if (status === 'brn') {
+    const start = await prepare('clear');
+    await page.keyboard.press('g');
+    await page.waitForFunction(() => AgentMode.text().includes('Auto stopped: Condition: Burned'));
+    assert.equal(await page.evaluate(() => state().turn), start.turn);
+    // Disable the status stop to exercise the independent damage stop first.
+    await button('Automation rules').click();
+    await page.locator('[data-id=status] [data-key=enabled]').uncheck();
+    await button('Apply').click();
+  }
   for (const enabled of [false, true]) {
     if (enabled) {
       await button('Automation rules').click();
       assert.equal(await option.isChecked(), false);
       await option.check();
+      if (status === 'brn') {
+        await page.locator('[data-id=status] [data-key=enabled]').check();
+        await page.locator('[data-id=status] select').selectOption('popup');
+      }
       await button('Apply').click();
     }
-    assert.equal(await page.evaluate(() => state().automation.rules.ignorePoisonDamage.enabled), enabled);
+    assert.equal(await page.evaluate(id => state().automation.rules[id].enabled, id), enabled);
     for (const command of ['explore', 'rest']) {
       const start = await prepare('clear');
       if (command === 'explore') await page.keyboard.press('o');
@@ -123,7 +139,7 @@ async function poisonDamage(page) {
   await button('Restore defaults').click();
   assert.equal(await option.isChecked(), false);
   await button('Apply').click();
-  assert.equal(await page.evaluate(() => state().automation.rules.ignorePoisonDamage.enabled), false);
+  assert.equal(await page.evaluate(id => state().automation.rules[id].enabled, id), false);
   await page.close();
 }
 
@@ -296,8 +312,8 @@ async function stairsAndRescue(page) {
     const panel = await automatic(await guest(browser, true, 'en'), true);
     assert.deepEqual(panel, ordinary);
     console.log('Native keyboard and AI panel agree on Paralysis and Poison');
-    await poisonDamage(await guest(browser, true, 'en'));
-    console.log('Poison damage option, Explore, Rest, Travel, mixed damage and independent stops passed');
+    for (const status of ['psn', 'brn']) await statusDamage(await guest(browser, true, 'en'), status);
+    console.log('Poison and Burn options, Explore, Rest, Travel, mixed damage and independent stops passed');
     for (const lang of ['en', 'ko']) await conditions(await guest(browser, true, lang), lang);
     console.log('Both languages, status tooltips, sleep feedback, same-turn enemy actions and Flinch before item use passed');
     await stairsAndRescue(await guest(browser, true, 'en'));

@@ -115,6 +115,38 @@ async function targets(browser) {
   console.log('Facing, obstacles, range and named throw buttons in DOM and Chrome accessibility tree passed');
 }
 
+async function throwFocus(browser) {
+  const page = await guest(browser, true, 'en');
+  await page.evaluate(() => {
+    setup();
+    Object.assign(Dungeon.run, { mode: 'rogue', hard: true,
+      bag: [{ id: 'gravel', n: 1 }, { id: 'thorn', n: 4 }, { id: 'gravel', n: 3 }] });
+    Object.assign(enemy(2, 0, true), { hp: 100, maxhp: 100, napping: false });
+    AgentView.refresh();
+  });
+  const rocks = page.locator('details[data-throw-id=gravel]');
+  await rocks.locator('summary').click();
+  const target = rocks.locator('button[data-throw-target]');
+  const id = await target.getAttribute('data-throw-target');
+  await target.focus();
+  for (const input of ['Space', 'Space', 'click', 'Enter']) {
+    const turn = await page.evaluate(() => state().turn);
+    if (input === 'click') await target.click();
+    else if (input === 'Enter') await page.keyboard.down(input);
+    else await page.keyboard.press(input);
+    await page.waitForFunction(t => state().turn === t + 1 && state().idle, turn);
+    assert.ok((await page.locator('.agent-signal').innerText()).endsWith('Accepted · Throw Gravelerock at Rattata E' + id));
+    if (input !== 'Enter') {
+      await page.waitForFunction(id => document.activeElement.dataset.throwTarget === id, id);
+      assert.deepEqual(JSON.parse(await target.getAttribute('data-agent-act')), { t: 'throw', slot: 1, dir: 2 });
+    }
+  }
+  await page.keyboard.down('Enter'); // An exhausted stack must not turn a repeat into an attack.
+  await page.keyboard.up('Enter');
+  assert.deepEqual(await page.evaluate(() => [state().turn, state().bag.length, document.activeElement.dataset.throwTarget || null]), [4, 1, null]);
+  await page.close();
+}
+
 async function repeatedThrows(browser) {
   const page = await guest(browser, true, 'en');
   await page.evaluate(() => {
@@ -137,6 +169,7 @@ async function repeatedThrows(browser) {
   assert.equal(await rocks.getAttribute('open'), '');
   assert.equal(await rocks.locator('button').count(), 1);
   const south = button(/at Rattata E\d+ \(south\)/);
+  assert.equal(await south.evaluate(b => b === document.activeElement), false);
   assert.deepEqual(JSON.parse(await south.getAttribute('data-agent-act')), { t: 'throw', slot: 1, dir: 0 });
   // No second throw during redraws or the next native input window.
   await page.waitForTimeout(350);
@@ -144,6 +177,7 @@ async function repeatedThrows(browser) {
   await south.click();
   const facing = button(/×1 \(1 slot\).*Facing \(south\).*no visible target/);
   await facing.waitFor();
+  assert.equal(await facing.evaluate(b => b === document.activeElement), false);
   assert.equal(await rocks.locator('button').count(), 1);
   await facing.click();
   await page.waitForFunction(() => state().idle && document.querySelector('#agent-actions details[data-throw-id=thorn]') &&
@@ -190,6 +224,7 @@ async function dialogs(browser, lang) {
   try {
     await inspection(browser);
     await targets(browser);
+    await throwFocus(browser);
     await repeatedThrows(browser);
     for (const lang of ['en', 'ko']) await dialogs(browser, lang);
   } finally { await browser.close(); }

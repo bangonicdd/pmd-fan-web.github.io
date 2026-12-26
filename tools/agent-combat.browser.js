@@ -120,6 +120,66 @@ async function corners(page, en) {
   assert.doesNotMatch(await nearby.innerText(), /Attacks in reach|닿는 공격|Quick Attack|전광석화/);
 }
 
+async function napAfterCure(page, en) {
+  const nearby = page.locator('#agent-nearby pre');
+  const map = page.locator('#agent-map li').filter({ hasText: 'y=10 ' });
+  const nap = en ? /Sleep · Napping until disturbed/ : /잠듦 · 낮잠/;
+  const advance = async (t, roll) => {
+    const turn = await page.evaluate(([t, roll]) => {
+      const before = state().turn, random = Math.random;
+      Math.random = () => roll;
+      try { return act(t, t === 'move' ? { dir: 2 } : {}).ok ? before : null; }
+      finally { Math.random = random; }
+    }, [t, roll]);
+    assert.notEqual(turn, null);
+    await page.waitForFunction(turn => state().idle && state().turn === turn + 1, turn);
+  };
+  await page.evaluate(() => {
+    setup(500, 500);
+    const d = Dungeon.floor;
+    d.player.moves = [{ id: 63, pp: 5, max: 5 }];
+    d.mons.push(Object.assign(makeCreature(536, 32, { ability: 93 }), {
+      x: 12, y: 10, status: 'slp', statusT: 99999, napping: true,
+    }));
+    AgentView.refresh();
+  });
+  assert.match(await nearby.innerText(), nap);
+  // Hydration cures the status but enemyAct still waits until disturbed.
+  await advance('wait', 0.05);
+  assert.equal(await page.evaluate(() => Dungeon.floor.mons[0].status), null);
+  await advance('wait', 0.5);
+  const { mons: [m], lastBundle, automation } = await page.evaluate(() => state());
+  assert.deepEqual([m.status, m.statusName, m.statusT, m.napping, m.sleeping, m.x, m.y],
+    [null, null, 0, true, true, 12, 10]);
+  assert.match(lastBundle.lines.join(' '), en ? /is asleep/ : /잠들어 있다/);
+  assert.match(await map.innerText(), /@\.z/);
+  assert.match(await nearby.innerText(), nap);
+  assert.match(automation.decisions.explore.why, en ? /Nearby sleeper/ : /가까이 잠든 적/);
+  // Without the proximity stop, still avoid direct and piercing hits.
+  assert.deepEqual(await page.evaluate(() => {
+    act('rules');
+    const ok = act('applyRules', { changes: { sleeper: { enabled: false } } }).ok;
+    const refused = !act('fight').ok;
+    Object.assign(enemy(1, 0), { hp: 500, maxhp: 500, skipTurn: 1 });
+    return [ok, refused];
+  }), [true, true]);
+  await advance('fight', 0.5);
+  assert.deepEqual(await page.evaluate(() => {
+    const d = Dungeon.floor;
+    d.mons.pop();
+    return [d.player.moves[0].pp, d.mons[0].hp === d.mons[0].maxhp];
+  }), [5, true]);
+  await advance('move', 0.5);
+  assert.equal(await page.evaluate(() => state().dirs[2].creature.sleeping), true);
+  await advance('wait', 0.05);
+  assert.deepEqual(await page.evaluate(() => {
+    const { mons: [m], dirs } = state();
+    return [m.napping, m.sleeping, dirs[2].creature.sleeping];
+  }), [false, false, false]);
+  assert.match(await map.innerText(), /@E/);
+  assert.doesNotMatch(await nearby.innerText(), /Napping|낮잠/);
+}
+
 async function test(browser, lang) {
   const page = await guest(browser, true, lang);
   const en = lang === 'en';
@@ -228,8 +288,9 @@ async function test(browser, lang) {
     assert.equal(await button(new RegExp('^' + name + ' E[0-9]+ [(]' + dir + '[)]$')).count(), 1);
   }
   await corners(page, en);
+  await napAfterCure(page, en);
   await page.close();
-  console.log(lang, 'combat wording, targets, visibility and tooltips passed');
+  console.log(lang, 'combat wording, targets, visibility, tooltips and naps after cures passed');
 }
 
 (async () => {

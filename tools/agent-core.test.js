@@ -38,13 +38,14 @@ const find = (acts, label) => acts.find(a => a.label.includes(label));
 
 test('full bag edits validate action scope and copy the allowed item IDs', () => {
   const rules = A.defaultRules(), catalog = { apple: {}, quest: {} };
-  assert.deepEqual(rules.fullBag, { enabled: true, response: 'stop', actions: { explore: true, travel: true }, value: 0, keepOne: true, swapIds: [] });
+  assert.deepEqual(rules.fullBag, { enabled: true, response: 'stop', actions: { explore: true, travel: true }, value: 0, keepOne: true, swapIds: [], skipKnownTraps: false });
   const ids = ['apple', 'apple'];
-  const next = A.editRules(rules, { fullBag: { actions: { travel: false }, value: 600, swapIds: ids } }, catalog);
+  const next = A.editRules(rules, { fullBag: { actions: { travel: false }, value: 600, swapIds: ids, skipKnownTraps: true } }, catalog);
   ids.push('quest');
   assert.deepEqual(next.fullBag.swapIds, ['apple']);
   assert.deepEqual(next.fullBag.actions, { explore: true, travel: false });
-  for (const patch of [{ actions: { fight: true } }, { value: -1 }, { value: 1.5 }, { keepOne: 1 },
+  assert.equal(next.fullBag.skipKnownTraps, true);
+  for (const patch of [{ actions: { fight: true } }, { value: -1 }, { value: 1.5 }, { keepOne: 1 }, { skipKnownTraps: 'true' },
     { swapIds: 'apple' }, { swapIds: ['apple', 'unknown'] }, { swapIds: ['quest'] }, { swapIds: ['toString'] }])
     assert.equal(A.editRules(rules, { hp: { value: 90 }, fullBag: patch }, catalog), null);
   assert.deepEqual(rules, A.defaultRules());
@@ -554,15 +555,30 @@ test('HP switches use the actual command and preserve strict native combat cutof
   assert.equal(allowed(70, 'explore', [enemy]), false);
 });
 
-test('ignoring Poison damage is opt-in, without an alert response or per-action overrides', () => {
+test('damage and facing preferences are opt-in, without alert responses or per-action overrides', () => {
   const defaults = A.defaultRules();
-  assert.deepEqual(defaults.ignorePoisonDamage, { enabled: false });
-  assert.deepEqual(A.describeRules().find(r => r.id === 'ignorePoisonDamage').actions, ['explore', 'travel', 'rest']);
-  const edited = A.editRules(defaults, { ignorePoisonDamage: { enabled: true } });
-  assert.deepEqual(edited.ignorePoisonDamage, { enabled: true });
-  for (const patch of [{ enabled: 1 }, { response: 'popup' }, { actions: { fight: true } }])
-    assert.equal(A.editRules(defaults, { ignorePoisonDamage: patch }), null);
+  for (const id of ['ignorePoisonDamage', 'ignoreBurnDamage', 'preferManualFacing']) {
+    assert.deepEqual(defaults[id], { enabled: false });
+    assert.deepEqual(A.describeRules().find(r => r.id === id).actions, id === 'preferManualFacing' ? ['skill'] : ['explore', 'travel', 'rest']);
+    const edited = A.editRules(defaults, { [id]: { enabled: true } });
+    assert.deepEqual(edited[id], { enabled: true });
+    for (const patch of [{ enabled: 1 }, { response: 'popup' }, { actions: { fight: true } }])
+      assert.equal(A.editRules(defaults, { [id]: patch }), null);
+  }
   assert.deepEqual(defaults, A.defaultRules());
+});
+
+test('Burn bypasses status alerts only for noncombat automatic turns', () => {
+  const rules = A.defaultRules(), cur = safe({ status: 'brn' });
+  const reasons = (kind, target) => A.autoDecision(rules, cur, kind, { target }).hits.map(h => h.id);
+  assert.deepEqual(reasons('travel'), ['status']);
+  rules.status.response = 'popup';
+  rules.ignoreBurnDamage.enabled = true;
+  for (const kind of ['explore', 'rest', 'travel']) assert.deepEqual(reasons(kind), []);
+  for (const kind of ['explore', 'fight']) assert.deepEqual(reasons(kind, true), ['status']);
+  assert.deepEqual(A.matches(rules, cur).map(h => h.response), ['popup']);
+  cur.status = 'cnf';
+  assert.deepEqual(reasons('explore'), ['status']);
 });
 
 test('nearby sleepers use Chebyshev distance and the proposed exploration tile', () => {

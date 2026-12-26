@@ -37,7 +37,9 @@ const UI = (() => {
         b.disabled = !!c.disabled;
         b.innerHTML = `<span class="cursor">▶</span><span class="lbl">${c.label}</span>` + (c.sub ? `<span class="sub">${c.sub}</span>` : '');
         b.onclick = () => { if (performance.now() - m.t0 > 300) choose(m, i); };   // 앞 창을 누른 클릭이 새 창까지 누르지 않게
-        b.onmouseenter = () => setSel(m, i);
+        // A stationary pointer over a newly opened move prompt must not change its default.
+        if (opts.requireFreshChoice) b.onmousemove = () => { if (m.sel !== i) setSel(m, i); };
+        else b.onmouseenter = () => setSel(m, i);
         list.appendChild(b);
         m.items.push(b);
       });
@@ -112,6 +114,7 @@ const UI = (() => {
         break;
       default:
         if (/^Digit[1-9]$/.test(e.code)) {
+          if (m.opts.requireFreshChoice && e.repeat) break;
           const i = +e.code.slice(5) - 1;
           if (i < n && performance.now() - m.t0 >= 300) {
             if (window.AGENT_MODE) chooseTop(i);
@@ -182,7 +185,12 @@ function moveEffects(mid) {
   return out;
 }
 // 숙련도 표시: ★n (★0이면 비움) / 상세: 단계·효과·다음 단계까지
-const masteryStar = (sp, mid) => { const n = sp ? masteryLevel(sp, mid) : 0; return n ? ` <span class="mastery" title="${L(`숙련도 ★${n}: PP 최대 +${n * MASTERY_PP * 100}%, ${Math.round(n * MASTERY_FREE * 100)}% 확률로 PP를 쓰지 않음`, `Mastery ★${n}: max PP +${n * MASTERY_PP * 100}%, ${Math.round(n * MASTERY_FREE * 100)}% chance to use no PP`)}">★${n}</span>` : ''; };
+const masteryStar = (sp, mid) => {
+  const n = sp ? masteryLevel(sp, mid) : 0;
+  if (!n) return '';
+  const pp = Math.round(n * MASTERY_PP * 100), free = Math.round(n * MASTERY_FREE * 100);
+  return ` <span class="mastery" title="${L(`숙련도 ★${n}: PP 최대 +${pp}%, ${free}% 확률로 PP를 쓰지 않음`, `Mastery ★${n}: max PP +${pp}%, ${free}% chance to use no PP`)}">★${n}</span>`;
+};
 function masteryHtml(sp, mid) {
   const n = masteryLevel(sp, mid), u = masteryUses(sp, mid);
   const next = n < MASTERY_MAX ? L(`다음 ★${n + 1}까지 ${masteryNeed(mid, n + 1) - u}번`, `${masteryNeed(mid, n + 1) - u} more to ★${n + 1}`) : L('최고 단계', 'max level');

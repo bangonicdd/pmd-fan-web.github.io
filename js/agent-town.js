@@ -182,6 +182,17 @@ const AgentTown = (() => {
   function counter(top) {
     return top?.opts.perUnit && top.box.querySelector('input.cnt-n[type="number"]');
   }
+  // Only a focused counter can submit its own OK. Never activate the highlighted choice.
+  function bindQuantity(top, field) {
+    field.onkeydown = e => {
+      if (!['Enter', 'NumpadEnter'].includes(e.code) || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      e.preventDefault();
+      if (e.repeat || performance.now() - top.t0 < 300 || top !== UI.top() || field !== document.activeElement) return;
+      const input = counter(top);
+      if (!input?.value || !input.validity.valid || !field.validity.valid || field.valueAsNumber !== input.valueAsNumber || top.items[0].disabled) return;
+      UI.chooseTop(0);
+    };
+  }
   function attachQuantity(top, modal) {
     const input = counter(top);
     if (!input || modal.human) return;
@@ -210,6 +221,7 @@ const AgentTown = (() => {
   function afterRender(panel, editing) {
     const field = panel.querySelector('#agent-quantity'), native = counter(UI.top());
     if (!field || !native) return;
+    bindQuantity(UI.top(), field);
     field.oninput = () => {
       if (native === counter(UI.top())) update(native, field.value);
     };
@@ -235,5 +247,5 @@ const AgentTown = (() => {
     update(counter(UI.top()), String(act.n));
     return { ok: true, why: L(`수량 변경 · ${act.n}${q.unit}`, `Quantity set · ${act.n} ${q.unit}`) };
   }
-  return { rememberImport, checkImport, imported, snapshot, townHtml, faintBags, restoreFocus, announce, starterPicker, attachQuantity, quantityHtml, afterRender, perform };
+  return { rememberImport, checkImport, imported, snapshot, townHtml, faintBags, restoreFocus, announce, starterPicker, bindQuantity, attachQuantity, quantityHtml, afterRender, perform };
 })();

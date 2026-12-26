@@ -119,6 +119,58 @@ async function items(browser, lang) {
   console.log(lang, 'grouped stacks, underfoot swaps, pickup and Apple tooltips passed');
 }
 
+async function trappedItem(browser) {
+  const page = await floor(browser);
+  const explore = async scenario => {
+    const start = await page.evaluate(scenario => {
+      const d = Dungeon.floor;
+      if (scenario === 'space') {
+        Dungeon.run.bag.pop(); // Reconsider the same item without leaving the floor.
+      } else {
+        d.dg = dungeonById('storm');
+        Object.assign(Dungeon.run, { dungeon: d.dg.id, floor: 10 });
+        Game.save.bagMax = 40;
+        fill(scenario === 'stack' ? 'gravel' : 'sitrus');
+        if (scenario === 'stack') Dungeon.run.bag[0] = { id: 'gravel', n: 2 };
+        Object.assign(d.player, { x: 47, y: 26 });
+        Object.assign(d.items[0], { x: 48, y: 26 });
+        d.tiles.fill(0);
+        d.tiles.fill(1, 26 * d.w + 47, 26 * d.w + 50);
+        d.stairsHidden = true;
+        if (scenario === 'frontier') d.explored[26 * d.w + 49] = 0;
+        if (scenario !== 'clear') d.traps.push({ x: 48, y: 26, kind: 'slp', seen: scenario !== 'hidden' });
+        Math.random = () => scenario === 'trigger' ? 0.1 : 0.99;
+      }
+      const start = d.turn;
+      return [start, act('explore').ok];
+    }, scenario);
+    assert.equal(start[1], true);
+    await page.waitForFunction(() => state().idle);
+    return page.evaluate(start => [state().turn - start, state().me.x, state().foot?.id || null], start[0]);
+  };
+  const visit = [1, 48, 'sitrus'], skip = [0, 47, null];
+  assert.deepEqual(await explore('trigger'), visit);
+  assert.equal(await page.evaluate(() => state().me.status), 'slp');
+  assert.deepEqual(await explore('known'), visit);
+  await page.getByRole('button', { name: 'Automation rules' }).click();
+  await page.getByRole('checkbox', { name: /Skip items on known traps/ }).check();
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  assert.deepEqual(await explore('hidden'), visit);
+  assert.deepEqual(await explore('clear'), visit);
+  assert.deepEqual(await explore('known'), skip);
+  assert.deepEqual(await explore('space'), [1, 48, null]);
+  assert.equal(await page.evaluate(() => state().bag.at(-1).id), 'sitrus');
+  assert.deepEqual(await explore('stack'), [1, 48, null]);
+  assert.equal(await page.evaluate(() => state().bag[0].n), 3);
+  assert.deepEqual(await page.evaluate(() => [act('rules').ok, act('applyRules', { changes: { fullBag: { swapIds: ['oran'] } } }).ok]), [true, true]);
+  assert.deepEqual(await explore('frontier'), skip);
+  assert.equal(await page.evaluate(() => act('move', { dir: 2 }).ok), true);
+  await page.waitForFunction(() => state().idle);
+  assert.equal(await page.evaluate(() => state().foot.id), 'sitrus');
+  await page.close();
+  console.log('Stormy Sea 10F known-trap detours, frontiers, hidden traps, manual recovery and bag capacity passed');
+}
+
 async function test(browser) {
   const page = await floor(browser);
   const run = fn => page.evaluate(fn);
@@ -177,7 +229,7 @@ async function test(browser) {
   await field.locator('[data-key=value]').fill('600');
   await click('Apply');
   assert.deepEqual(await run(() => state().automation.rules.fullBag), {
-    enabled: true, value: 600, keepOne: true, swapIds: ['oran'], response: 'popup', actions: { explore: true, travel: false },
+    enabled: true, value: 600, keepOne: true, swapIds: ['oran'], skipKnownTraps: false, response: 'popup', actions: { explore: true, travel: false },
   });
   await run(() => { Dungeon.floor.stairsNoted = false; Dungeon.floor.stairs.x = 13; });
   assert.equal(await run(() => act('explore').ok), true);
@@ -295,6 +347,7 @@ async function test(browser) {
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
   try {
+    await trappedItem(browser);
     for (const lang of ['en', 'ko']) await items(browser, lang);
     await test(browser);
   } finally { await browser.close(); }
