@@ -504,14 +504,18 @@ const AgentView = (() => {
   let renderedTop = null, renderedSave = null, focusedTown = '';
   function rescueHint(s) {
     const adjacent = s.mons.filter(m => m.rescue && m.dist === 1);
-    const npc = adjacent.find(m => s.dirs[m.dir].diag) || adjacent[0];
+    const explore = s.automation.decisions.explore;
+    const client = adjacent.find(m => m.id === explore.rescueId);
+    const npc = client || adjacent.find(m => s.dirs[m.dir].diag) || adjacent[0];
     if (!npc) return '';
     const dir = AgentCore.dirName(npc.dir);
     const key = keysOf('auto', Game.save.settings.keys || {}).find(code => code !== 'Tab');
     const move = s.dirs[npc.dir].diag
       ? L(`${dir}쪽으로 이동해 ${npc.name} 구조`, `Move ${dir} to rescue ${npc.name}`)
       : L(`${dir}쪽 ${npc.name} 구조 · 벽 모서리를 돌아가세요`, `${npc.name} is ${dir} · Go around the corner to rescue`);
-    const explore = s.automation.decisions.explore;
+    if (client && key) return move + (s.dirs[npc.dir].diag
+      ? L(` · ${keyLabel(key)}: 구조`, ` · ${keyLabel(key)}: rescue`)
+      : L(` · ${keyLabel(key)}: 우회`, ` · ${keyLabel(key)}: go around`));
     return key && npc.rescueNoted && !explore.switching && !explore.why
       ? move + L(` · ${keyLabel(key)}로 계속 탐색`, ` · ${keyLabel(key)} to keep exploring`) : move;
   }

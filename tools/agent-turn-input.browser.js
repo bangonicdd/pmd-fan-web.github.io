@@ -55,28 +55,120 @@ async function feedback(page, en) {
     Object.assign(enemy(0, 1), { npc: true, mission: 'rescue' });
     AgentView.refresh();
   });
-  await page.keyboard.press('o');
-  await expect(en ? /Move south to rescue Rattata · O to keep exploring/ : /남쪽으로 이동해 꼬렛 구조 · O로 계속 탐색/);
+  await page.keyboard.down('o');
+  await expect(en ? /Move south to rescue Rattata · O: rescue/ : /남쪽으로 이동해 꼬렛 구조 · O: 구조/);
+  await page.keyboard.down('o'); // OS repeat after the stop must not talk.
+  await page.keyboard.up('o');
+  assert.deepEqual(await page.evaluate(() => Dungeon.run.done), []);
   assert.equal(await page.evaluate(() => state().turn), 3);
   await page.evaluate(() => { Game.save.settings.keys = { auto: 'KeyH' }; AgentView.refresh(); });
-  await expect(en ? /H to keep exploring/ : /H로 계속 탐색/);
+  await expect(en ? /H: rescue/ : /H: 구조/);
   await page.evaluate(() => {
+    window.departures = [];
+    Game.endRun = outcome => departures.push(outcome);
+  });
+  await page.keyboard.press('h');
+  await page.waitForFunction(() => state().modal && performance.now() - UI.top().t0 > 300);
+  assert.deepEqual(await page.evaluate(() => [state().turn, Dungeon.run.done]), [3, ['rescue']]);
+  await expect(en ? /H · Mission complete · No turn spent/ : /H · 임무 완료 · 턴을 쓰지 않았다/);
+  await page.keyboard.down('2');
+  await page.waitForFunction(() => UI.top()?.opts.requireFreshChoice && performance.now() - UI.top().t0 > 300);
+  await page.keyboard.down('2');
+  await page.keyboard.up('2');
+  assert.deepEqual(await page.evaluate(() => [UI.top().sel, departures]), [1, []]);
+  await page.keyboard.press('Escape');
+  await idle(3);
+  // Friend rescue uses a separate dialog. Keep the same exit guard.
+  await page.evaluate(() => Game.rescueDialog({ m: { client: 19 }, lines: [], code: 'MOCK' }));
+  assert.deepEqual(await page.evaluate(() => [act('choose', { i: 1 }).ok, UI.top().opts.requireFreshChoice,
+    act('choose', { i: 1 }).ok, departures]), [true, true, true, []]);
+  await idle(3);
+
+  // A blocked diagonal takes a movement turn. Stop again before rescuing.
+  await page.evaluate(() => {
+    setup();
+    Game.save.settings.keys = {};
+    Object.assign(enemy(1, 1), { npc: true, mission: 'corner' });
+    Dungeon.floor.tiles[10 * Dungeon.floor.w + 11] = 0;
+    AgentView.refresh();
+  });
+  await page.keyboard.press('o');
+  await expect(en ? /southeast · Go around the corner .*O: go around/ : /남동쪽 .*벽 모서리.*O: 우회/);
+  const detour = await page.evaluate(() => state().actions.find(a => a.act.t === 'explore').act);
+  assert.equal(detour.detour, true);
+  assert.equal(await page.evaluate(() => act('explore').ok), true);
+  await idle(4);
+  await expect(en ? /Move east .*O: rescue/ : /동쪽으로 .*O: 구조/);
+  assert.deepEqual(await page.evaluate(() => [state().me.x, state().me.y, Dungeon.run.done]), [10, 11, ['rescue']]);
+  assert.equal(await page.evaluate(a => AgentMode.act(a).ok, detour), false);
+  await page.locator('#agent-actions button').filter({ hasText: en ? /^Rescue Rattata$/ : /^꼬렛 구조$/ }).click();
+  await page.waitForFunction(() => state().modal);
+  await expect(en ? /Mission complete · No turn spent/ : /임무 완료 · 턴을 쓰지 않았다/);
+  assert.deepEqual(await page.evaluate(() => [state().turn, Dungeon.run.done]), [4, ['rescue', 'corner']]);
+  assert.deepEqual(await page.evaluate(() => [act('choose', { i: 1 }).ok, act('choose', { i: 0 }).ok, departures]), [true, true, ['escape']]);
+
+  // A manual step leaves this client behind. The next Explore heads for the stairs.
+  await page.evaluate(() => {
+    setup();
+    Object.assign(enemy(0, 1), { npc: true, mission: 'skip' });
+    AgentView.refresh();
+  });
+  await page.keyboard.press('o');
+  await expect(en ? /O: rescue/ : /O: 구조/);
+  const rescue = await page.evaluate(() => state().actions.find(a => a.act.t === 'explore').act);
+  assert.equal(await page.evaluate(() => {
+    Dungeon.floor.player.hp = 1;
+    const rejected = !act('explore').ok;
+    Dungeon.floor.player.hp = 26;
+    return rejected;
+  }), true);
+  await page.keyboard.press('w');
+  await idle(5);
+  assert.equal(await page.evaluate(a => AgentMode.act(a).ok, rescue), false);
+  await page.keyboard.press('o');
+  await page.waitForFunction(() => state().idle && state().stairs?.noted);
+  assert.deepEqual(await page.evaluate(() => Dungeon.run.done), ['rescue', 'corner']);
+
+  // Damage can interrupt the detour before the next exploration tick.
+  const before = await page.evaluate(() => {
+    const turn = setup();
+    Object.assign(enemy(1, 1), { npc: true, mission: 'interrupted' });
     const d = Dungeon.floor;
-    d.mons[0].x = 11;
     d.tiles[10 * d.w + 11] = 0;
-    AgentView.refresh();
+    Object.assign(d.player, { status: 'psn', statusT: 1, stTick: 1 });
+    return turn;
   });
-  await expect(en ? /southeast · Go around the corner/ : /남동쪽 .*벽 모서리/);
-  await page.evaluate(() => {
-    const d = Dungeon.floor;
-    d.mons[0].x = 10;
-    d.tiles[10 * d.w + 11] = 1;
-    AgentView.refresh();
-  });
+  await page.keyboard.press('o');
+  await expect(en ? /O: go around/ : /O: 우회/);
+  await page.keyboard.press('o');
+  await idle(before + 1);
+  assert.equal(await page.evaluate(() => state().mons[0].rescueNoted), false);
+  await page.keyboard.press('o');
+  await expect(en ? /O: rescue/ : /O: 구조/);
+  assert.deepEqual(await page.evaluate(() => Dungeon.run.done), ['rescue', 'corner']);
+  assert.equal(await page.evaluate(() => {
+    setup();
+    Object.assign(enemy(0, 1), { npc: true, mission: 'manual' });
+    return act('rules').ok && act('applyRules', { changes: { rescueOnExplore: { enabled: false } } }).ok;
+  }), true);
+  await page.keyboard.press('o');
+  await expect(en ? /O to keep exploring/ : /O로 계속 탐색/);
   await page.keyboard.press('s');
   await page.waitForFunction(() => state().modal);
-  assert.deepEqual(await page.evaluate(() => [state().turn, Dungeon.run.done]), [3, ['rescue']]);
-  assert.doesNotMatch(await signal.innerText(), /to rescue|이동해 .* 구조/);
+  assert.equal(await page.evaluate(() => Dungeon.run.done.at(-1)), 'manual');
+  await page.close();
+}
+
+async function ordinary(page) {
+  await page.evaluate(() => {
+    setup();
+    Object.assign(enemy(0, 1), { npc: true, mission: 'ordinary' });
+  });
+  await page.keyboard.press('o');
+  await page.waitForFunction(() => Dungeon.floor.npcSeen?.size && !Dungeon.floor.auto);
+  await page.keyboard.press('o');
+  await page.waitForFunction(() => Dungeon.floor.stairsNoted && !Dungeon.floor.auto);
+  assert.deepEqual(await page.evaluate(() => Dungeon.run.done), []);
   await page.close();
 }
 
@@ -84,6 +176,7 @@ async function feedback(page, en) {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
   try {
     for (const lang of ['en', 'ko']) await feedback(await guest(browser, true, lang), lang === 'en');
-    console.log('Blocked steps, lost turns and rescue hints passed in English and Korean');
+    await ordinary(await guest(browser, false, 'en'));
+    console.log('Blocked steps, lost turns, rescue commands and return confirmation passed');
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

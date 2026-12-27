@@ -49,7 +49,19 @@ const AgentRescue = (() => {
     }
   }
 
-  return { status, record, notice, letterExpired };
+  function confirmReturn() {
+    UI.open({
+      title: L('마을로 돌아갈까요?', 'Return to town?'),
+      html: L('<p>마을로 돌아가면 이번 탐험이 끝납니다.</p>', '<p>Returning to town ends this expedition.</p>'),
+      requireFreshChoice: true,
+      choices: [
+        { label: L('마을로 돌아간다', 'Return to town'), fn: () => Game.endRun('escape') },
+        { label: L('탐험을 계속한다', 'Keep exploring'), def: true },
+      ],
+    });
+  }
+
+  return { status, record, notice, letterExpired, confirmReturn };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = AgentRescue;

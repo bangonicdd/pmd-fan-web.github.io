@@ -2275,7 +2275,11 @@ const Game = (() => {
     const most = Math.min(ownedCount('candy'), MAX_LEVEL - ch.lv);
     const n = await new Promise(res => UI.open({ title: ITEMS.candy.n, html: `<p>${L(`${esc(monName(sp))}에게 이상한사탕을 몇 개 먹일까요?`, `How many Rare Candies for ${esc(monName(sp))}?`)} <span class="dim">(${L('가진 것', 'have')} ${ownedCount('candy')})</span></p>
       <div class="row"><input type="number" class="candy-n" min="1" max="${most}" value="1" style="width:6em"> <button class="btn sm ghost" data-cn="10">10</button> <button class="btn sm ghost" data-cn="${most}">${L('최대', 'Max')} ${most}</button> <span class="grow dim candy-to">Lv${ch.lv} → Lv${ch.lv + 1}</span></div>`,
-      onOpen: box => { const inp = box.querySelector('.candy-n'), to = box.querySelector('.candy-to'), upd = () => { const v = clamp(Math.floor(+inp.value) || 1, 1, most); to.textContent = `Lv${ch.lv} → Lv${ch.lv + v}`; };
+      onOpen: (box, m) => { const inp = box.querySelector('.candy-n'), to = box.querySelector('.candy-to'), upd = () => { const v = clamp(Math.floor(+inp.value) || 1, 1, most); to.textContent = `Lv${ch.lv} → Lv${ch.lv + v}`; };
+        if (window.AGENT_MODE) {
+          inp.setAttribute('aria-label', L('이상한사탕 수량', 'Rare Candy quantity'));
+          AgentTown.bindQuantity(m, inp);
+        }
         inp.oninput = upd; box.querySelectorAll('[data-cn]').forEach(b => b.onclick = () => { inp.value = Math.min(most, +b.dataset.cn); upd(); }); setTimeout(() => inp.select(), 50); m0 = inp; },
       choices: [{ label: L('먹인다', 'Feed'), fn: () => res(clamp(Math.floor(+m0.value) || 1, 1, most)) }, { label: L('그만둔다', 'Cancel'), fn: () => res(0) }], cancel: () => res(0) }));
     if (!n) return;
@@ -4162,7 +4166,7 @@ const Game = (() => {
     const r = Dungeon.run, KIND = L({ rescue: '구조', outlaw: '수배', find: '탐색', sos: '친구 구조' }, { rescue: 'Rescue', outlaw: 'Outlaw', find: 'Search', sos: 'Friend rescue' });
     const left = r ? save.missions.accepted.filter(x => x.dungeon === r.dungeon && !r.done.includes(x.id)).sort((a, b) => a.floor - b.floor) : [];
     const leftHtml = left.length ? `<p>${L('이 던전에 남은 임무', 'Missions left in this dungeon')}: ${left.map(x => `<b>${x.floor}F</b> ${KIND[x.kind] || ''}`).join(' · ')}</p>` : `<p class="dim">${L('이 던전에 남은 임무는 없습니다.', 'No missions left in this dungeon.')}</p>`;
-    const back = [{ label: L('마을로 돌아간다', 'Return to town'), fn: () => endRun('escape') }];
+    const back = [{ label: L('마을로 돌아간다', 'Return to town'), fn: window.AGENT_MODE ? AgentRescue.confirmReturn : () => endRun('escape') }];
     const head = `<div class="center">${portraitImg(m.client, 'portrait big', 'Joyous', !!m.shiny)}</div>
       <p class="center">${L(`<b>${esc(spName(m.client))}</b> 구조 완료!`, `<b>${esc(spName(m.client))}</b> rescued!`)}</p><ul>${lines.map(l => `<li>${l}</li>`).join('')}</ul>`;
     if (code) { codeBox(L('✅ A-OK 코드', '✅ A-OK code'), head + L('<p>이 코드를 친구에게 보내면 친구가 되살아납니다.</p>', '<p>Send this code to your friend to revive them.</p>') + leftHtml, code, L('탐험을 계속한다', 'Keep exploring'), null, back); return; }

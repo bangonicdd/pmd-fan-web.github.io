@@ -178,18 +178,17 @@ const AgentTown = (() => {
     if (changes.length) live.textContent = changes.join(' · ');
   }
 
-  // Opt in only the native shop and withdrawal counters. Never copy arbitrary form fields.
+  // Mirror only the native shop and withdrawal counters. Never copy arbitrary form fields.
   function counter(top) {
     return top?.opts.perUnit && top.box.querySelector('input.cnt-n[type="number"]');
   }
-  // Only a focused counter can submit its own OK. Never activate the highlighted choice.
-  function bindQuantity(top, field) {
+  // Only a focused counter can submit its own OK or Feed. A panel field must match the native input.
+  function bindQuantity(top, field, input = field) {
     field.onkeydown = e => {
       if (!['Enter', 'NumpadEnter'].includes(e.code) || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
       e.preventDefault();
       if (e.repeat || performance.now() - top.t0 < 300 || top !== UI.top() || field !== document.activeElement) return;
-      const input = counter(top);
-      if (!input?.value || !input.validity.valid || !field.validity.valid || field.valueAsNumber !== input.valueAsNumber || top.items[0].disabled) return;
+      if (!input.value || !input.validity.valid || !field.validity.valid || field.valueAsNumber !== input.valueAsNumber || top.items[0].disabled) return;
       UI.chooseTop(0);
     };
   }
@@ -221,7 +220,7 @@ const AgentTown = (() => {
   function afterRender(panel, editing) {
     const field = panel.querySelector('#agent-quantity'), native = counter(UI.top());
     if (!field || !native) return;
-    bindQuantity(UI.top(), field);
+    bindQuantity(UI.top(), field, native);
     field.oninput = () => {
       if (native === counter(UI.top())) update(native, field.value);
     };

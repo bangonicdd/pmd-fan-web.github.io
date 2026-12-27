@@ -134,6 +134,18 @@ const AgentCore = (() => {
       ...m.effects.map(effectText)].filter(Boolean);
     return `${m.name} Lv${m.lv} (${m.x},${m.y}) ${relText(m.dx, m.dy)}, ${distance(m)}, ${hpText(m)} · ${tags.join(' · ')}`;
   }
+  function radarLines(radar) {
+    if (!radar) return [];
+    const { enemies, items } = radar;
+    const pos = m => `(${m.x},${m.y})`;
+    const item = i => (i.kind === 'money' ? '₽ ' : i.kind === 'quest' ? tr('의뢰품 ', 'Requested item ') : '') + pos(i);
+    const none = tr('없음', 'None');
+    return [
+      tr('탐지구슬 · 시야 밖', 'Radar Orb · Out of sight'),
+      `${tr('적', 'Enemies')} (${enemies.length}) · ${enemies.map(pos).join(' ') || none}`,
+      `${tr('도구', 'Items')} (${items.length}) · ${items.map(item).join(' ') || none}`,
+    ];
+  }
   function nearbyLines(s, info = {}, format = line => line) {
     const out = [], boss = s.boss;
     const describe = m => monLine(m, info[m.id], attackReach(s, m));
@@ -155,6 +167,7 @@ const AgentCore = (() => {
     if (allies.length) add(`${tr('동료', 'Allies')}: ${allies.map(m => `${m.name} (${m.x},${m.y}) ${relText(m.dx, m.dy)}, ${hpText(m)}`).join(' · ')}`);
     if (npcs.length) add(`${tr('말 걸 상대', 'NPCs')}: ${npcs.map(m => `${m.name}${m.rescue ? tr(' (구조 대상)', ' (rescue target)') : m.shop ? tr(' (상점)', ' (shop)') : ''} (${m.x},${m.y}) ${distance(m)}`).join(' · ')}`);
     add(s.items.length ? `${tr('도구', 'Items')}: ${s.items.slice().sort((a, b) => a.dist - b.dist).map(i => `${i.money ? `₽${i.money}` : i.name}${i.n > 1 ? ` ×${i.n}` : ''}${i.price ? ` (${tr('상품', 'price')} ₽${i.price})` : ''} (${i.x},${i.y}) ${distance(i)}`).join(' · ')}` : tr('보이는 도구: 없음', 'No visible items'));
+    for (const line of radarLines(s.radar)) add(line);
     if (s.traps.length) add(`${tr('아는 함정', 'Known traps')}: ${s.traps.map(t => `${t.name} (${t.x},${t.y}) ${distance(t)}`).join(' · ')}`);
     if (s.foot) add(`${tr('발밑', 'Underfoot')}: ${s.foot.name}${s.foot.n > 1 ? ` ×${s.foot.n}` : ''}${s.foot.value != null ? ` (₽${s.foot.value})` : ''}${s.foot.desc ? ' · ' + s.foot.desc : ''}`);
     return out;
@@ -307,8 +320,16 @@ const AgentCore = (() => {
     add(stairs, stairLabel, { t: 'stairs' },
       !st ? tr('아직 계단을 못 찾음', 'Stairs not found') : st.hidden ? tr('보스를 쓰러뜨려야 나타남', 'Defeat the boss to reveal the stairs') : st.here ? '' : autoBlock(s, 'travel'));
     add(tr('기타', 'Other'), tr('대기 (한 턴)', 'Wait one turn'), { t: 'wait', why: tr('직접 고름', 'manual') });
-    const explore = s.stairs?.noted && s.stairs.dist <= 1 ? tr('계속 탐색', 'Keep exploring') : tr('자동 탐색', 'Auto-explore');
-    add(tr('기타', 'Other'), switching ? tr('자동 탐색 → 자동 전투 한 턴', 'Auto-explore → fight one turn') : explore, { t: 'explore' }, autoBlock(s, 'explore'));
+    const client = auto?.decisions.explore.rescueId != null && s.mons.find(m => m.id === auto.decisions.explore.rescueId);
+    if (client) {
+      const detour = !s.dirs[client.dir].diag;
+      const label = detour ? tr(`모서리를 돌아 ${client.name}에게 이동`, `Go around the corner to ${client.name}`)
+        : tr(`${client.name} 구조`, `Rescue ${client.name}`);
+      add(tr('기타', 'Other'), label, { t: 'explore', rescueId: client.id, detour });
+    } else {
+      const explore = s.stairs?.noted && s.stairs.dist <= 1 ? tr('계속 탐색', 'Keep exploring') : tr('자동 탐색', 'Auto-explore');
+      add(tr('기타', 'Other'), switching ? tr('자동 탐색 → 자동 전투 한 턴', 'Auto-explore → fight one turn') : explore, { t: 'explore' }, autoBlock(s, 'explore'));
+    }
     add(tr('기타', 'Other'), tr('자동 전투 한 턴', 'Auto-fight one turn'), { t: 'fight' }, autoBlock(s, 'fight'));
     add(tr('기타', 'Other'), tr('휴식 (HP가 돌아올 때까지 대기)', 'Rest until HP recovers'), { t: 'rest' }, autoBlock(s, 'rest'));
     if (auto) {
@@ -333,18 +354,18 @@ const AgentCore = (() => {
   const ruleInfo = {
     hp: { label: tr('HP 비율 이하 (%)', 'HP at or below (%)'), min: 0, max: 100, value: 40 },
     status: { label: tr('상태이상 (마비와 독 제외)', 'Status condition (except Paralysis and Poison)') },
-    ignorePoisonDamage: { label: tr('독 피해 무시', 'Ignore Poison damage'), actions: noncombat, switchOnly: true,
-      hint: tr('독으로 HP는 계속 줄어듭니다. 다른 피해나 HP 기준으로는 멈춥니다.',
-        'Poison still drains HP. Other damage and HP limits can still stop automatic play.') },
-    ignoreBurnDamage: { label: tr('화상 피해 무시', 'Ignore Burn damage'), actions: noncombat, switchOnly: true,
-      hint: tr('전투 외에는 화상 상태와 화상 피해로 멈추지 않습니다. HP는 계속 줄며 다른 피해나 HP 기준으로는 멈춥니다.',
-        'Outside combat, Burn and its damage no longer stop automatic play. Burn still drains HP. Other damage and HP limits still apply.') },
+    ignoreStatusDamage: { label: tr('상태 피해 무시', 'Ignore status damage'), actions: noncombat, switchOnly: true,
+      hint: tr('전투 외에는 화상 상태나 독·화상·씨뿌리기 피해로 멈추지 않습니다. HP는 계속 줄며 다른 피해나 HP 기준으로는 멈춥니다.',
+        'Outside combat, continue while Burned and through damage from Poison, Burn and Leech Seed. HP still drops. Other hits and HP limits can still stop you.') },
     preferManualFacing: { label: tr('수동 방향 우선', 'Prefer manual facing'), actions: ['skill'], switchOnly: true,
       hint: tr('Shift + 방향키로 방향을 정하면 이번 턴에 기술이 그쪽의 보이는 적에게 닿을 때만 그 방향을 유지합니다.',
         'After Shift + direction, keep that aim for this turn if the move can reach a visible enemy there.') },
     forced: { label: tr('모으기 또는 난동 중', 'Charging or rampaging') },
     sleeper: { label: tr('잠든 적과의 거리 이하 (대각선 포함, 탐색 다음 칸도 확인)', 'Sleeper within tiles (including diagonals and the next exploration step)'), min: 1, max: 99, value: 2 },
     exploreFight: { label: tr('자동 탐색이 전투로 전환될 때', 'Explore would start a fight'), actions: ['explore'] },
+    rescueOnExplore: { label: tr('다음 자동 탐색으로 구조', 'Rescue on next Explore'), actions: ['explore'], switchOnly: true,
+      hint: tr('구조 대상 옆에서 탐색이 멈추면 다시 눌러 구조합니다. 건너뛰려면 직접 다른 칸으로 이동하세요.',
+        'When Explore stops beside a client, press again to rescue. Step away manually to skip.') },
     fullBag: { label: tr('가방이 가득 차서 못 주운 도구 · 최소 가격 (₽)', 'Bag full on pickup · minimum price (₽)'), min: 0, max: 999999, value: 0, actions: ['explore', 'travel'] },
     enemy: { label: tr('새로 보이는 적', 'Enemy enters sight') },
     effect: { label: tr('새 시간제 효과', 'New timed effect') },
@@ -354,7 +375,7 @@ const AgentCore = (() => {
   };
   function defaultRules() {
     return Object.fromEntries(Object.entries(ruleInfo).map(([id, info]) => {
-      if (info.switchOnly) return [id, { enabled: false }];
+      if (info.switchOnly) return [id, { enabled: id === 'rescueOnExplore' }];
       const rule = { enabled: id !== 'exploreFight', response: 'stop' };
       if (info.value != null) rule.value = info.value;
       if (id === 'hp' || id === 'fullBag') rule.actions = Object.fromEntries((info.actions || automatic).map(k => [k, true]));
@@ -423,7 +444,7 @@ const AgentCore = (() => {
     const hp = rules.hp;
     if ((kind ? hp.actions[kind] : Object.values(hp.actions).some(Boolean)) && cur.hp * 100 <= cur.maxhp * hp.value)
       add('hp', `HP ${cur.hp}/${cur.maxhp} (${tr(hp.value + '% 이하', '≤ ' + hp.value + '%')})`);
-    const ignoreBurn = cur.status === 'brn' && rules.ignoreBurnDamage.enabled && noncombat.includes(kind);
+    const ignoreBurn = cur.status === 'brn' && rules.ignoreStatusDamage.enabled && noncombat.includes(kind);
     if (cur.status && cur.status !== 'par' && cur.status !== 'psn' && !ignoreBurn) {
       const label = base && cur.status !== base.status ? tr('새 상태이상', 'New condition') : tr('상태이상', 'Condition');
       add('status', `${label}: ${STATUS[cur.status] || cur.status}`, cur.status);
@@ -563,7 +584,7 @@ const AgentCore = (() => {
     return { ...s, actions: (acts || actions(s)).filter(a => !a.disabled).map(a => ({ label: a.label, act: a.act })) };
   }
 
-  return { accountText, autoName, groupItems, bagCount, itemHint, itemValue, swapSlot, DIR_NAMES, DIR_ARROWS, defaultRules, describeRules, editRules, matches, reasons, autoDecision, dirName, relText, statusLines, mapLines, stairsLine, nearbyLines, attackReach, monLine, actions, safetyStop, autoBlock, bundleTitle, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
+  return { accountText, autoName, groupItems, bagCount, itemHint, itemValue, swapSlot, DIR_NAMES, DIR_ARROWS, defaultRules, describeRules, editRules, matches, reasons, autoDecision, dirName, relText, statusLines, mapLines, stairsLine, radarLines, nearbyLines, attackReach, monLine, actions, safetyStop, autoBlock, bundleTitle, bundle, logLines, plain, humanOnly, humanChoice, signal, stateJson };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = AgentCore;

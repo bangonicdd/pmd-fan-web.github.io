@@ -1510,7 +1510,7 @@ const Dungeon = (() => {
   function hitSource(user, move) {
     return user.player || seen(user) ? `${nm(user)} · ${move}` : L('보이지 않는 공격', 'Unseen attack');
   }
-  function damage(c, amt, src, at, { eff = 1, crit = false, multi = false, noPop = false, cause = '' } = {}) {
+  function damage(c, amt, src, at, { eff = 1, crit = false, multi = false, noPop = false, cause = '', statusTick = false } = {}) {
     const raw = amt;
     if (c.hp <= 0) return;
     if (src && party(src) && !party(c)) { wakeNap(c, at, true); if (src.player) c.provoked = true; }
@@ -1530,7 +1530,16 @@ const Dungeon = (() => {
     if (src && party(src) && !party(c)) runStat(src).dealt += real;
     if (party(c)) runStat(c).taken += real;
     // Regeneration can mask a second hit in the net HP change.
-    if (c.player && D.auto?.agent) D.auto.damage = (D.auto.damage || 0) + real;
+    if (c.player && D.auto?.agent) {
+      const a = D.auto;
+      a.damage = (a.damage || 0) + real;
+      // Leech Seed can drain HP on the same turn as Poison or Burn.
+      if (statusTick && real) {
+        a.tick ??= { damage: 0, causes: [] };
+        a.tick.damage += real;
+        a.tick.causes.push(cause);
+      }
+    }
     noteHp(c, at, c.hp); c.hp -= amt; c.hurtAt = at;
     if (logHook && (c.player || seen(c))) {
       const source = cause || (src ? hitSource(src, L('효과', 'effect')) : L('간접 피해', 'Indirect damage'));
@@ -1568,7 +1577,7 @@ const Dungeon = (() => {
       if (++sd.k % 2) return;
       const amt = pctDmg(c, 1 / 12), by = sd.by;   // 보스는 최대 HP 비례 데미지 반감
       if (show) log(L(`씨앗이 ${nm(c)}의 체력을 빼앗는다!`, `${nm(c)}'s health is sapped by Leech Seed!`), at);
-      damage(c, amt, null, at, { cause: L('씨앗', 'Leech Seed') });
+      damage(c, amt, null, at, { cause: L('씨앗', 'Leech Seed'), statusTick: true });
       if (by && by.hp > 0 && (by.player || D.mons.includes(by))) heal(by, amt, at);
     }
   }
@@ -1801,9 +1810,7 @@ const Dungeon = (() => {
       if (c.stTick % 2 === 0) {
         const at = Math.max(T.cursor, T.moveEnd);
         if (c.player || seen(c)) log(L(`${jo(nm(c), '은')} ${c.status === 'psn' ? '독' : '화상'} 데미지를 입었다.`, `${nm(c)} is hurt by its ${c.status === 'psn' ? 'poison' : 'burn'}.`), at, 'st-' + c.status);
-        const hp0 = c.hp, status = c.status;
-        damage(c, Math.max(1, Math.floor(pctDmg(c, 1 / 14) * (heldOf(c).orb === c.status ? ORB_STATUS_DMG : 1))), null, at, { cause: STATUS_NAMES[c.status] });
-        if (c.player && D.auto?.agent) D.auto.tick = { status, damage: hp0 - c.hp };
+        damage(c, Math.max(1, Math.floor(pctDmg(c, 1 / 14) * (heldOf(c).orb === c.status ? ORB_STATUS_DMG : 1))), null, at, { cause: STATUS_NAMES[c.status], statusTick: true });
       }
     }
     if (--c.statusT <= 0 && c.hp > 0) {
@@ -2408,7 +2415,7 @@ const Dungeon = (() => {
       return;
     }
     log(L(`${jo(spName(npc.sp), '을')} 구조했다! 의뢰인이 탈출 배지로 마을에 돌아갔다.`, `Rescued ${spName(npc.sp)}! The client returned to town with an escape badge.`), now());
-    missionDone(npc.mission, L(`${spName(npc.sp)} 구조 완료!`, `${spName(npc.sp)} rescued!`));
+    missionDone(npc.mission, L(`${spName(npc.sp)} 구조 완료!`, `${spName(npc.sp)} rescued!`), true);
   }
 
   // ───────────────────────── 함정 / 몬스터 하우스 / 상점 ─────────────────────────
@@ -2667,7 +2674,7 @@ const Dungeon = (() => {
     });
   }
 
-  function missionDone(mid, msg) {
+  function missionDone(mid, msg, rescue = false) {
     if (run.done.includes(mid)) return;
     run.done.push(mid);
     setFace('Happy', 3000);
@@ -2680,7 +2687,8 @@ const Dungeon = (() => {
       UI.open({
         title: L('임무 완료', 'Mission complete'), html: `<p>${esc(msg)}</p>${left.length ? `<p>${L('이 던전에 남은 임무', 'Missions left in this dungeon')}: ${left.map(m => `<b>${m.floor}F</b> ${KIND[m.kind] || ''}`).join(' · ')}</p>` : `<p class="dim">${L('이 던전에 남은 임무는 없습니다.', 'No missions left in this dungeon.')}</p>`}
           <p class="dim">${L('보상은 계단으로 나가거나 탈출해도 받을 수 있어요.', 'You get the reward whether you leave by the stairs or escape.')}</p>`,
-        choices: [{ label: L('탐험을 계속한다', 'Keep exploring'), fn: () => {}, def: true }, { label: L('마을로 돌아가 보상 받기', 'Return to town for the reward'), fn: () => Game.endRun('escape') }],
+        choices: [{ label: L('탐험을 계속한다', 'Keep exploring'), fn: () => {}, def: true },
+          { label: L('마을로 돌아가 보상 받기', 'Return to town for the reward'), fn: rescue && agentMode() ? AgentRescue.confirmReturn : () => Game.endRun('escape') }],
         cancel: () => {},
       });
     });
@@ -2703,6 +2711,9 @@ const Dungeon = (() => {
   }
 
   function onStep(depth = 0) {
+    // If a safety stop interrupts a detour, Explore can find this client again.
+    if (D.auto?.around) D.npcSeen.delete(D.auto.around);
+    if (D.rescueClient) D.rescueClient = null;
     const p = P();
     const it = itemAt(p.x, p.y);
     if (it && it.price) {
@@ -3462,6 +3473,10 @@ const Dungeon = (() => {
         return;
       }
       extra = { ...extra, agent: true };
+      // Only a new Explore command can talk. Reuse the native movement action
+      // so status effects and the no-turn mission result work as usual.
+      if (decision.rescueDir != null) return act({ t: 'move', dir: decision.rescueDir });
+      if (decision.client) extra.around = decision.client;
     }
     const command = agent && (kind === 'rest' || kind === 'explore') ? { kind, start: run.turns || 0 } : null;
     if (!agent) {
@@ -3491,16 +3506,16 @@ const Dungeon = (() => {
     if (!a) return;
     if (a.agent && ruleStop(checkAuto(a.kind, true))) return;
     const chip = D.wxChip || 0; D.wxChip = 0;   // 모래바람 데미지는 '공격을 받았다'로 치지 않는다 (HP가 위험해지면 멈춘다)
-    // Only discount a status tick if it accounts for all damage beyond weather.
+    // Only discount status ticks if they account for all damage beyond weather.
     // The condition can expire on the same turn that inflicted the damage.
     const tickOnly = a.agent && a.tick?.damage > 0 && a.damage === a.tick.damage + chip && p.hp + a.damage >= a.hp;
-    const ignoreTick = tickOnly && (a.tick.status === 'psn' ? rules.ignorePoisonDamage : rules.ignoreBurnDamage).enabled;
+    const ignoreTick = tickOnly && rules.ignoreStatusDamage.enabled;
     const lostHp = p.hp + chip < a.hp && !ignoreTick;
     if ((lostHp || (chip && p.hp <= p.maxhp * DANGER_HP)) && a.kind !== 'fight') {
-      if (tickOnly && !hostilesVisible().length) stopAuto(a.tick.status === 'psn'
-        ? L('독으로 HP가 줄었다. 보이는 적은 없다.', 'Poison drained HP. No visible enemies.')
-        : L('화상으로 HP가 줄었다. 보이는 적은 없다.', 'Burn drained HP. No visible enemies.'));
-      else stopAuto(p.belly <= 0 ? L('배가 고파서 HP가 줄고 있다! 무언가 먹어야 한다.', 'Hunger is draining HP! Eat something.') : L('공격을 받았다!', 'You were attacked!'));
+      if (tickOnly && !hostilesVisible().length) {
+        const causes = a.tick.causes.join(L('·', ' and '));
+        stopAuto(L(`${jo(causes, '으로')} HP가 줄었다. 보이는 적은 없다.`, `${causes} drained HP. No visible enemies.`));
+      } else stopAuto(p.belly <= 0 ? L('배가 고파서 HP가 줄고 있다! 무언가 먹어야 한다.', 'Hunger is draining HP! Eat something.') : L('공격을 받았다!', 'You were attacked!'));
       return;
     }
     if (a.agent) { a.damage = 0; a.tick = null; }
@@ -3542,14 +3557,29 @@ const Dungeon = (() => {
     } else {
       // 자동 탐색은 계단 칸을 밟고 지나가지 않는다 (계단으로 갈 때만 밟는다, v0.99)
       if (D.stairs) AO.avoid = (x, y) => x === D.stairs.x && y === D.stairs.y;
-      // 구조 의뢰 대상이 보이면 옆까지 가서 멈춘다 (한 번 멈춘 뒤에는 다시 O를 누르면 그냥 지나간다)
-      const sos = D.mons.find(m => m.npc && m.mission && seen(m) && !(D.npcSeen && D.npcSeen.has(m)));
+      // Stop at the client. A detour ends at an accessible side and never talks by itself.
+      const sos = a.around || D.mons.find(m => m.npc && m.mission && seen(m) && !D.npcSeen?.has(m));
       if (sos) {
-        if (Math.max(Math.abs(sos.x - p.x), Math.abs(sos.y - p.y)) <= 1) {
-          if (!preview) (D.npcSeen = D.npcSeen || new Set()).add(sos);
+        const canTalk = (x, y) => diagOK(x, y, sos.x - x, sos.y - y);
+        if (cheb(sos, p) === 1 && (!a.around || canTalk(p.x, p.y))) {
+          if (!preview) {
+            (D.npcSeen = D.npcSeen || new Set()).add(sos);
+            if (a.agent) D.rescueClient = sos;
+          }
+          if (a.agent && !canTalk(p.x, p.y)) {
+            stop(L('벽 모서리를 돌아가야 구조할 수 있다.', 'Go around the corner to rescue the client.')); return;
+          }
           stop(L(`구조할 ${jo(spName(sos.sp), '이')} 바로 옆에 있다! (그쪽으로 움직이면 구조)`, `${spName(sos.sp)}, who needs rescue, is right next to you! (Move toward it to rescue)`)); return;
         }
-        step = bfs(p.x, p.y, (x, y) => Math.max(Math.abs(sos.x - x), Math.abs(sos.y - y)) <= 1, AO);
+        // bfs normally allows an occupied or trapped goal. Choose a safe stopping tile.
+        step = bfs(p.x, p.y, (x, y) => {
+          const dist = Math.max(Math.abs(sos.x - x), Math.abs(sos.y - y));
+          if (!a.agent) return dist <= 1;
+          return dist === 1 && canTalk(x, y) && !AO.avoid?.(x, y) && !trapAt(x, y)?.seen && !visibleAt(x, y);
+        }, AO);
+        if (!step && a.around) {
+          stop(L('구조 대상 옆으로 갈 수 없다.', 'No safe path to the client.')); return;
+        }
         if (!a.toSos) { a.toSos = true; note(L(`구조할 ${jo(spName(sos.sp), '을')} 발견했다!`, `Found ${spName(sos.sp)}, who needs rescue!`), now()); }
       }
       // 켈리몬 상점: 상인이 처음 보이면 옆까지 가서 멈춘다 (v0.99)
@@ -4108,6 +4138,7 @@ const Dungeon = (() => {
       return;
     }
     if (UI.key(e)) return;
+    if (agentMode() && e.repeat && keyAct(e.code) === 'auto') { e.preventDefault(); return; }
     // Ctrl·Alt 조합은 브라우저 단축키로 둔다 (Ctrl+W 등)
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (bigMap) { toggleMap(false); e.preventDefault(); keyHook?.(keyLabel(e.code), { result: L('큰 지도를 닫았다', 'Closed the large map') }); return; }
@@ -4268,9 +4299,11 @@ const Dungeon = (() => {
     const p = P(), dist = c => Math.max(Math.abs(c.x - p.x), Math.abs(c.y - p.y));
     const foes = D.mons.filter(c => c.hp > 0 && !c.dead && !c.ally && seen(c)).sort((a, b) => !!b.boss - !!a.boss || dist(a) - dist(b));
     const mine = [p, ...allies()];
+    const radar = agentMode() ? AgentCore.radarLines(agentRadar()) : [];
     UI.open({
       title: L('🔍 조사', '🔍 Look'), wide: true,
       html: `<h3>${L('보이는 포켓몬', 'Pokémon in sight')} <span class="dim">(${foes.length})</span></h3>${foes.map(creatureInfo).join('') || `<p class="dim">${L('지금 보이는 포켓몬이 없다.', 'No Pokémon in sight.')}</p>`}
+        ${radar.length ? `<p>${radar.map(esc).join('<br>')}</p>` : ''}
         <h3>${L('탐험대', 'Your team')}</h3>${mine.map(creatureInfo).join('')}
         <p class="dim">${agentMode() ? L('칸 고르기를 누른 뒤 조사할 칸의 X, Y 좌표를 입력하세요.', 'Choose Pick a tile, then enter its X and Y coordinates.')
           : L('아이템·함정·바닥은 "칸 고르기"를 누른 뒤 화면의 칸을 누르면 조사할 수 있어요. (우클릭으로도 조사)', 'To look at items, traps or the floor, press "Pick a tile" and tap a tile on screen. (Right-click works too)')}</p>`,
@@ -5060,10 +5093,17 @@ const Dungeon = (() => {
   }
   function checkAuto(kind, running = false, cur = agentSafety(), combat = combatOptions()) {
     const { target, filters, noPlan, plan } = combat;
-    let step;
-    if (kind === 'explore' && !target && rules.sleeper.enabled && cur.foes.some(f => f.sleeping && f.dist === rules.sleeper.value + 1))
-      step = autoStep({ ...D.auto, kind }, P(), true);
     const p = P();
+    const exploring = kind === 'explore' && !target;
+    const npc = D.rescueClient;
+    const client = exploring && !running && rules.rescueOnExplore.enabled && npc && D.mons.includes(npc) &&
+      npc.hp > 0 && npc.npc && npc.mission && seen(npc) && cheb(npc, p) === 1 ? npc : null;
+    const rescueDir = client && diagOK(p.x, p.y, client.x - p.x, client.y - p.y)
+      ? dirIndex(client.x - p.x, client.y - p.y) : null;
+    const previewExplore = () => rescueDir == null ? autoStep({ around: client, ...D.auto, kind, agent: true }, p, true) : null;
+    let step;
+    if (exploring && rules.sleeper.enabled && cur.foes.some(f => f.sleeping && f.dist === rules.sleeper.value + 1))
+      step = previewExplore();
     let unsafeHit = false;
     if (rules.avoidSleep.enabled) {
       const forced = p.charging || p.rampage;
@@ -5073,13 +5113,12 @@ const Dungeon = (() => {
         const mv = liveMove(p, id);
         unsafeHit = mv && risksSleeper(p, mv, MOVE_RULES[id] || {});
       } else if (!Game.save.settings.noBumpAttack && kind !== 'rest') {
-        const walking = kind === 'travel' || (kind === 'explore' && !target);
+        const walking = kind === 'travel' || exploring;
         const move = plan?.action.t === 'move';
         if (p.status === 'cnf' && (walking || move)) unsafeHit = risksSleeper(p, NORMAL_ATTACK, {});
         else if (!walking && move) unsafeHit = risksSleeper(p, NORMAL_ATTACK, {}, plan.action.dir);
         else if (walking && cur.foes.some(f => f.sleeping && f.dist === 1)) {
-          const command = kind === 'explore' ? { ...D.auto, kind } : running ? D.auto : { kind, ...D.stairs };
-          const next = step || autoStep({ ...command }, p, true);
+          const next = exploring ? step || previewExplore() : autoStep(running ? { ...D.auto } : { kind, ...D.stairs }, p, true);
           unsafeHit = next && cur.foes.some(f => f.sleeping && f.x === next.fx && f.y === next.fy);
         }
       }
@@ -5090,7 +5129,7 @@ const Dungeon = (() => {
     // A running exploration stops on contact. Only a fresh command can fight.
     if (running && result.switching && !result.why) result.why = L('적이 나타났다!', 'An enemy appeared!');
     result.pause = newPopup(result.hits);
-    return { ...result, plan };
+    return { ...result, plan, client, rescueDir };
   }
   const newPopup = hits => hits.some(h => h.response === 'popup' && !acknowledged.has(h.key));
   function ruleStop({ why, hits }) {
@@ -5142,8 +5181,9 @@ const Dungeon = (() => {
     if (agentIdle()) {
       const cur = agentSafety(), combat = combatOptions();
       for (const kind of ['fight', 'explore', 'travel', 'rest']) {
-        const { why, pause, switching } = checkAuto(kind, false, cur, combat);
+        const { why, pause, switching, client } = checkAuto(kind, false, cur, combat);
         decisions[kind] = { why, pause, switching };
+        if (client && !why) decisions[kind].rescueId = agentId(client);
       }
     }
     return {
@@ -5198,6 +5238,17 @@ const Dungeon = (() => {
       foes: D.mons.filter(m => hostileTo(p, m) && seen(m) && m.hp > 0).map(m => ({ id: agentId(m), name: creatureName(m), x: m.x, y: m.y, dx: m.x - p.x, dy: m.y - p.y, dist: cheb(m, p), sleeping: agentSleeping(m) })),
     };
   }
+  // The orb adds minimap markers, without granting sight or combat targets.
+  function agentRadar() {
+    if (!D.radar) return null;
+    const p = P(), nearest = (a, b) => cheb(a, p) - cheb(b, p);
+    return {
+      enemies: D.mons.filter(m => m.hp > 0 && !m.dead && hostileTo(p, m) && !seen(m))
+        .sort(nearest).map(({ x, y }) => ({ x, y })),
+      items: D.items.filter(i => !seen(i)).sort(nearest)
+        .map(i => ({ x: i.x, y: i.y, kind: i.id === 'quest' ? 'quest' : i.money ? 'money' : 'item' })),
+    };
+  }
   function agentSnapshot(includeRules = true) {
     if (!D || !run) return null;
     const p = P(), wx = weatherRaw();
@@ -5246,6 +5297,7 @@ const Dungeon = (() => {
       stairs: D.stairsHidden ? { hidden: true } : stairsKnown ? { x: D.stairs.x, y: D.stairs.y, dist: cheb(D.stairs, p), here: D.stairs.x === p.x && D.stairs.y === p.y, noted: !!D.stairsNoted } : null,
       map: { x0, y0, rows, coverage: Math.round(revealed * 1000 / D.explored.length) / 10 },
       pickingTile: !!D.lookNext,
+      radar: agentRadar(),
       mons: D.mons.filter(m => m.hp > 0 && seen(m)).map(m => agentCreature(m, p)),
       items: D.items.filter(i => D.visible[idx(i.x, i.y)] === 1).map(i => ({ x: i.x, y: i.y, name: i.money ? L('돈', 'Money') : ITEMS[i.id] ? ITEMS[i.id].n : String(i.id), n: i.n || 1, money: i.money || 0, price: i.price || 0, dist: cheb(i, p) })),
       traps: D.traps.filter(t => t.seen && D.explored[idx(t.x, t.y)]).map(t => ({ x: t.x, y: t.y, name: TRAPS[t.kind] ? TRAPS[t.kind].n : t.kind, dist: cheb(t, p) })),
@@ -5314,6 +5366,7 @@ const Dungeon = (() => {
     const snap = agentSnapshot();
     // The panel groups duplicates, but an explicit native slot is still a valid target.
     const option = AgentCore.actions(snap, { groupItems: false }).find(({act}) => act.t === a.t && act.slot === a.slot && act.move === a.move &&
+      (a.rescueId == null || (act.rescueId === a.rescueId && act.detour === a.detour)) &&
       (!['move', 'face'].includes(a.t) || act.dir === a.dir));
     if (option?.disabled) {
       const kind = a.t === 'stairs' ? 'travel' : a.t;
@@ -5321,16 +5374,15 @@ const Dungeon = (() => {
       return invalid(option.why);
     }
     if (!option && !['throw', 'attack'].includes(a.t)) return invalid(L('지금 할 수 없는 행동', 'Action unavailable now'));
-    const turn = D.turn;
+    const turn = D.turn, completed = run.done.length;
+    const missionResult = { ok: true, noTurn: true, why: L('임무 완료 · 턴을 쓰지 않았다', 'Mission complete · No turn spent') };
     const autoResult = () => D.auto || D.turn !== turn || UI.isOpen() ? { ok: true, noTurn: UI.isOpen() && D.turn === turn } : invalid(L('안전하게 할 수 있는 자동 행동이 없다', 'No safe auto action available'));
     switch (a.t) {
       case 'move': {
         // Talking to a rescue target completes the mission without a turn.
         // Its dialog is queued and may not be open until the next frame.
-        const completed = run.done.length;
         const used = act({ t: 'move', dir: a.dir });
-        if (!used && run.done.length > completed)
-          return { ok: true, noTurn: true, why: L('임무 완료 · 턴을 쓰지 않았다', 'Mission complete · No turn spent') };
+        if (!used && run.done.length > completed) return missionResult;
         return r(used || UI.isOpen());
       }
       case 'face': faceManually(p, a.dir); return { ok: true, noTurn: true };
@@ -5360,7 +5412,9 @@ const Dungeon = (() => {
         inspectTile(a.x, a.y);
         return { ok: true, noTurn: true };
       case 'stairs': tryStairs(); return autoResult();
-      case 'explore': case 'rest': case 'fight': startAuto(a.t); return autoResult();
+      case 'explore': case 'rest': case 'fight':
+        startAuto(a.t);
+        return D.turn === turn && run.done.length > completed ? missionResult : autoResult();
     }
     return { ok: false, why: L('모르는 행동이다', 'Unknown action') };
   }

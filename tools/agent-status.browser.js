@@ -43,23 +43,24 @@ async function automatic(page, panel) {
 }
 
 async function statusDamage(page, status) {
-  const name = status === 'psn' ? 'Poison' : 'Burn';
-  const id = 'ignore' + name + 'Damage';
   const button = name => page.getByRole('button', { name, exact: true });
-  const option = page.getByRole('checkbox', { name: 'Ignore ' + name + ' damage' });
+  const option = page.getByRole('checkbox', { name: 'Ignore status damage' });
   const prepare = scenario => page.evaluate(({ scenario, status }) => {
-    const turn = setup(scenario === 'hp' ? 45 : 100, 100);
+    // Leech Seed is a timed effect. Rest needs some missing HP to start.
+    const turn = setup(scenario === 'hp' ? 45 : status === 'seed' ? 95 : 100, 100);
     const d = Dungeon.floor;
     Math.random = () => 0.4;
     d.stairs.x = 16;
-    Object.assign(d.player, { status, statusT: 5, stTick: 0 });
+    d.player.seeded = status === 'seed' || scenario === 'combined' ? { t: 5, k: 0 } : null;
+    if (status !== 'seed') Object.assign(d.player, { status, statusT: 5, stTick: 0 });
     if (scenario === 'attack') {
       // A delayed 1 HP hit on the first damage tick is offset by regeneration.
       // No visible enemy can interrupt the command and hide a failed damage stop.
       const user = Object.assign(makeCreature(7, 1), { x: 1, y: 1 });
       d.delayed.push({ user, t: d.player, at: turn + 2, move: { ...DATA.moves[33], p: 1 } });
     } else if (scenario === 'enemy') {
-      d.player.stTick = 1;
+      if (status === 'seed') d.player.seeded.k = 1;
+      else d.player.stTick = 1;
       const m = enemy(2, 0, true);
       d.visible[m.y * d.w + m.x] = 0;
     }
@@ -70,8 +71,9 @@ async function statusDamage(page, status) {
     return page.evaluate(({ turn, mark, status }) => {
       const log = Dungeon._log.slice(mark).map(e => e.text);
       const { me, lastAuto, lastBundle } = state();
-      return { turns: Dungeon.floor.turn - turn, spent: lastAuto?.turns, hp: me.hp, lines: lastBundle.lines,
-        ticks: log.filter(line => line.startsWith(STATUS_NAMES[status] + ' →') && line.includes('damage 7')).length,
+      const seedTicks = log.filter(line => line.startsWith('Leech Seed →') && line.includes('damage 8')).length;
+      return { turns: Dungeon.floor.turn - turn, spent: lastAuto?.turns, hp: me.hp, lines: lastBundle.lines, seedTicks,
+        ticks: status === 'seed' ? seedTicks : log.filter(line => line.startsWith(STATUS_NAMES[status] + ' →') && line.includes('damage 7')).length,
         stopped: log.filter(line => line.includes('drained HP')).length, log: log.join('\n') };
     }, start);
   };
@@ -96,7 +98,7 @@ async function statusDamage(page, status) {
       }
       await button('Apply').click();
     }
-    assert.equal(await page.evaluate(id => state().automation.rules[id].enabled, id), enabled);
+    assert.equal(await page.evaluate(() => state().automation.rules.ignoreStatusDamage.enabled), enabled);
     for (const command of ['explore', 'rest']) {
       const start = await prepare('clear');
       if (command === 'explore') await page.keyboard.press('o');
@@ -104,7 +106,8 @@ async function statusDamage(page, status) {
       if (!enabled) {
         const first = await results(start);
         assert.deepEqual([first.turns, first.ticks, first.stopped], [2, 1, 1]);
-        assert.ok(first.hp < 100);
+        if (status === 'seed') assert.match(first.log, /Leech Seed drained HP. No visible enemies/);
+        assert.ok(first.hp < (status === 'seed' ? 95 : 100));
         assert.equal(await page.evaluate(t => act(t).ok, command), true);
       }
       const outcome = await results(start);
@@ -113,7 +116,7 @@ async function statusDamage(page, status) {
       if (!enabled) assert.deepEqual([outcome.turns, outcome.spent], [4, 2]);
       else if (command === 'explore') assert.deepEqual([outcome.turns, outcome.spent], [5, 5]);
       else assert.equal(outcome.hp, 100);
-      if (!enabled || command === 'explore') assert.ok(outcome.hp < 100);
+      if (!enabled || command === 'explore') assert.ok(outcome.hp < (status === 'seed' ? 95 : 100));
     }
     const travelStart = await prepare('clear');
     assert.equal(await page.evaluate(() => act('stairs').ok), true);
@@ -131,15 +134,21 @@ async function statusDamage(page, status) {
       if (scenario === 'attack') {
         assert.match(outcome.lines.join(' '), /damage 1 .*Regeneration \+1 HP/);
         assert.match(outcome.log, /You were attacked/);
-      } else if (scenario === 'hp') assert.match(outcome.log, /Auto stopped: HP 39\/100/);
+      } else if (scenario === 'hp') assert.match(outcome.log, status === 'seed' ? /Auto stopped: HP 38\/100/ : /Auto stopped: HP 39\/100/);
       else assert.match(outcome.log, /Auto stopped: New enemy/);
+    }
+    if (status !== 'seed') {
+      const start = await prepare('combined');
+      assert.equal(await page.evaluate(() => act('explore').ok), true);
+      const outcome = await results(start);
+      assert.deepEqual([outcome.turns, outcome.ticks, outcome.seedTicks, outcome.stopped], enabled ? [5, 2, 2, 0] : [2, 1, 1, 1]);
     }
   }
   await button('Automation rules').click();
   await button('Restore defaults').click();
   assert.equal(await option.isChecked(), false);
   await button('Apply').click();
-  assert.equal(await page.evaluate(id => state().automation.rules[id].enabled, id), false);
+  assert.equal(await page.evaluate(() => state().automation.rules.ignoreStatusDamage.enabled), false);
   await page.close();
 }
 
@@ -312,8 +321,8 @@ async function stairsAndRescue(page) {
     const panel = await automatic(await guest(browser, true, 'en'), true);
     assert.deepEqual(panel, ordinary);
     console.log('Native keyboard and AI panel agree on Paralysis and Poison');
-    for (const status of ['psn', 'brn']) await statusDamage(await guest(browser, true, 'en'), status);
-    console.log('Poison and Burn options, Explore, Rest, Travel, mixed damage and independent stops passed');
+    for (const status of ['psn', 'brn', 'seed']) await statusDamage(await guest(browser, true, 'en'), status);
+    console.log('Poison, Burn and Leech Seed switch, Explore, Rest, Travel, mixed damage and independent stops passed');
     for (const lang of ['en', 'ko']) await conditions(await guest(browser, true, lang), lang);
     console.log('Both languages, status tooltips, sleep feedback, same-turn enemy actions and Flinch before item use passed');
     await stairsAndRescue(await guest(browser, true, 'en'));

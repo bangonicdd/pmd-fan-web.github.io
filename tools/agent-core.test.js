@@ -557,7 +557,7 @@ test('HP switches use the actual command and preserve strict native combat cutof
 
 test('damage and facing preferences are opt-in, without alert responses or per-action overrides', () => {
   const defaults = A.defaultRules();
-  for (const id of ['ignorePoisonDamage', 'ignoreBurnDamage', 'preferManualFacing']) {
+  for (const id of ['ignoreStatusDamage', 'preferManualFacing']) {
     assert.deepEqual(defaults[id], { enabled: false });
     assert.deepEqual(A.describeRules().find(r => r.id === id).actions, id === 'preferManualFacing' ? ['skill'] : ['explore', 'travel', 'rest']);
     const edited = A.editRules(defaults, { [id]: { enabled: true } });
@@ -565,6 +565,7 @@ test('damage and facing preferences are opt-in, without alert responses or per-a
     for (const patch of [{ enabled: 1 }, { response: 'popup' }, { actions: { fight: true } }])
       assert.equal(A.editRules(defaults, { [id]: patch }), null);
   }
+  for (const id of ['ignorePoisonDamage', 'ignoreBurnDamage']) assert.equal(Object.hasOwn(defaults, id), false);
   assert.deepEqual(defaults, A.defaultRules());
 });
 
@@ -573,7 +574,7 @@ test('Burn bypasses status alerts only for noncombat automatic turns', () => {
   const reasons = (kind, target) => A.autoDecision(rules, cur, kind, { target }).hits.map(h => h.id);
   assert.deepEqual(reasons('travel'), ['status']);
   rules.status.response = 'popup';
-  rules.ignoreBurnDamage.enabled = true;
+  rules.ignoreStatusDamage.enabled = true;
   for (const kind of ['explore', 'rest', 'travel']) assert.deepEqual(reasons(kind), []);
   for (const kind of ['explore', 'fight']) assert.deepEqual(reasons(kind, true), ['status']);
   assert.deepEqual(A.matches(rules, cur).map(h => h.response), ['popup']);

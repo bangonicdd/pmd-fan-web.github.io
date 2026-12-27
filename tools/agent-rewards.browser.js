@@ -42,6 +42,8 @@ async function record(browser) {
   await page.evaluate(() => {
     Dungeon.enter({ ...Dungeon.run, dungeon: 'beach', floor: 3, money: 17 });
     setup();
+    // A shiny on either generated floor can also earn ₽1000 at the next record check.
+    Game.save.shinySeen = {};
     Game.save.money = 321;
     Game.save.stats.kills = 99;
     Game.save.ach.kill1 = 1;

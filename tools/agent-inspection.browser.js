@@ -73,6 +73,64 @@ async function inspection(browser) {
   console.log('Look, tile inspection, berry consumption, Tab and Missions passed');
 }
 
+async function radar(browser, lang) {
+  const page = await guest(browser, true, lang);
+  const en = lang === 'en';
+  const click = name => page.locator('#agent-actions').getByRole('button', { name, exact: true }).click();
+  const nearby = page.locator('#agent-nearby');
+  const before = await page.evaluate(() => {
+    setup();
+    const d = Dungeon.floor;
+    Dungeon.run.bag = [{ id: 'radar', n: 1 }, { id: 'gravel', n: 2 }];
+    d.visible.fill(0); d.explored.fill(0);
+    d.visible[10 * d.w + 11] = d.explored[10 * d.w + 11] = 1;
+    d.items.push({ x: 11, y: 10, money: 50 }, { x: 15, y: 13, id: 'oran', n: 1 },
+      { x: 16, y: 10, money: 123 }, { x: 17, y: 10, id: 'quest', n: 1 });
+    Object.assign(enemy(5, 0, true), { held: 'muscleband' });
+    enemy(5, 2, true).npc = true;
+    AgentView.refresh();
+    return state();
+  });
+  assert.equal(before.radar, null);
+  assert.deepEqual(before.items.map(i => i.money), [50]);
+  assert.doesNotMatch(await nearby.innerText(), /\(15,10\)|\(15,13\)/);
+  await click(en ? 'Use: Radar Orb' : '사용: 탐지구슬');
+  await page.waitForFunction(() => state().idle);
+  const after = await page.evaluate(() => state());
+  assert.equal(after.turn, before.turn + 1);
+  assert.deepEqual(after.radar, {
+    enemies: [{ x: 15, y: 10 }],
+    items: [{ x: 15, y: 13, kind: 'item' }, { x: 16, y: 10, kind: 'money' }, { x: 17, y: 10, kind: 'quest' }],
+  });
+  assert.deepEqual(after.mons, []);
+  assert.deepEqual(after.items, before.items);
+  assert.equal(await page.evaluate(() => Dungeon.floor.explored[10 * Dungeon.floor.w + 15]), 0);
+  assert.ok(after.dirs.every(d => !d.throwHit) && after.moves.every(m => !m.targets.length));
+  assert.equal(after.automation.decisions.explore.switching, false);
+  const lines = await nearby.innerText();
+  assert.match(lines, /₽50 \(11,10\)/);
+  await click(en ? 'Look' : '조사');
+  for (const text of [lines, await page.evaluate(() => state().modal.body)]) {
+    assert.match(text, en ? /Radar Orb · Out of sight/ : /탐지구슬 · 시야 밖/);
+    assert.match(text, /\(15,10\).*\(15,13\).*₽ \(16,10\).*(Requested item|의뢰품) \(17,10\)/s);
+    assert.doesNotMatch(text, /Rattata|꼬렛|Oran Berry|오랭열매|Muscle Band|힘의머리띠|₽123/);
+  }
+  await click(en ? 'Close' : '닫기');
+  const visible = await page.evaluate(() => {
+    const d = Dungeon.floor;
+    d.mons[0].x = 12;
+    d.items[1].x = 12; d.items[1].y = 11;
+    return state();
+  });
+  assert.equal(visible.turn, after.turn);
+  assert.equal(visible.mons.length, 1);
+  assert.equal(visible.items.length, 2);
+  assert.deepEqual(visible.radar.enemies, []);
+  assert.equal(visible.radar.items.length, 2);
+  await page.close();
+  console.log(lang, 'Radar Orb markers stay separate from visible enemies, items and targets');
+}
+
 async function targets(browser) {
   const page = await guest(browser, true, 'en');
   const cdp = await page.context().newCDPSession(page);
@@ -226,6 +284,9 @@ async function dialogs(browser, lang) {
     await targets(browser);
     await throwFocus(browser);
     await repeatedThrows(browser);
-    for (const lang of ['en', 'ko']) await dialogs(browser, lang);
+    for (const lang of ['en', 'ko']) {
+      await radar(browser, lang);
+      await dialogs(browser, lang);
+    }
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

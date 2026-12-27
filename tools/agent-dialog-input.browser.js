@@ -55,25 +55,14 @@ async function depart(browser, input) {
   await page.close();
 }
 
-async function quantity(browser, shop, panel) {
-  const page = await titlePage(browser, true, 'en');
-  await enterTown(page);
-  await page.evaluate(shop => {
-    Object.assign(Game.save, { storage: { oran: 4 }, bag: [], money: 1000 });
-    ITEMS.leppa.price = 120;
-    Game.setTab(shop ? 'shop' : 'storage');
-  }, shop);
-  await page.locator(shop ? '[data-act=buy][data-arg=leppa]' : '[data-act=withdraw][data-arg=oran]').click();
-  const field = page.locator(panel ? '#agent-quantity' : '.cnt-n');
+async function checkQuantityGuards(page, field, verify, value = '2') {
   await ready(page);
-  const verify = async () => assert.deepEqual(await page.evaluate(() =>
-    [!!UI.top()?.opts.perUnit, Game.save.bag.length, Game.save.money, Game.save.storage.oran]), [true, 0, 1000, 4]);
   for (const n of ['', '0', '1.5', '99']) {
     await field.fill(n);
     await page.keyboard.press('Enter');
     await verify();
   }
-  await field.fill(panel && shop ? '02' : '2');
+  await field.fill(value);
   await field.evaluate(input => {
     const dialog = UI.top();
     const enter = (repeat = false) => input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', bubbles: true, repeat }));
@@ -92,9 +81,49 @@ async function quantity(browser, shop, panel) {
   });
   await verify();
   await field.focus();
+}
+
+async function quantity(browser, shop, panel) {
+  const page = await titlePage(browser, true, 'en');
+  await enterTown(page);
+  await page.evaluate(shop => {
+    Object.assign(Game.save, { storage: { oran: 4 }, bag: [], money: 1000 });
+    ITEMS.leppa.price = 120;
+    Game.setTab(shop ? 'shop' : 'storage');
+  }, shop);
+  await page.locator(shop ? '[data-act=buy][data-arg=leppa]' : '[data-act=withdraw][data-arg=oran]').click();
+  const field = page.locator(panel ? '#agent-quantity' : '.cnt-n');
+  const verify = async () => assert.deepEqual(await page.evaluate(() =>
+    [!!UI.top()?.opts.perUnit, Game.save.bag.length, Game.save.money, Game.save.storage.oran]), [true, 0, 1000, 4]);
+  await checkQuantityGuards(page, field, verify, panel && shop ? '02' : '2');
   await page.keyboard.press(panel === shop ? 'NumpadEnter' : 'Enter');
   assert.deepEqual(await page.evaluate(() => [UI.isOpen(), Game.save.bag.length, Game.save.money, Game.save.storage.oran]),
     shop ? [false, 2, 760, 4] : [false, 2, 1000, 2]);
+  await page.close();
+}
+
+async function rareCandy(browser, mode, lang) {
+  const page = await titlePage(browser, mode, lang);
+  await enterTown(page);
+  await page.evaluate(() => {
+    Object.assign(Game.save, { storage: { candy: 4 }, bag: [] });
+    Game.setTab('storage');
+  });
+  await page.locator('[data-act=use-candy]').click();
+  const field = page.locator('.candy-n');
+  const counts = () => page.evaluate(() => [Game.save.storage.candy, Game.save.roster[Game.save.current].lv]);
+  if (mode) {
+    await checkQuantityGuards(page, field, async () => assert.deepEqual(await counts(), [4, 5]));
+    await page.locator('.choice').nth(1).hover(); // Cancel is highlighted, but the field still owns Enter.
+    await page.keyboard.press(lang === 'en' ? 'Enter' : 'NumpadEnter');
+  } else {
+    await ready(page);
+    await field.fill('2');
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await counts(), [4, 5]);
+    await page.locator('.choice').first().click();
+  }
+  assert.deepEqual(await counts(), [2, 7]);
   await page.close();
 }
 
@@ -160,6 +189,9 @@ async function ordinary(browser) {
     console.log('Thunder Plains departure, key release and Resume highlight passed');
     for (const shop of [true, false]) for (const panel of [false, true]) await quantity(browser, shop, panel);
     console.log('Native and panel counters passed for Shop and Storage');
+    for (const lang of ['en', 'ko']) await rareCandy(browser, true, lang);
+    await rareCandy(browser, false, 'en');
+    console.log('Rare Candy Enter, Numpad Enter and ordinary Feed passed');
     for (const lang of ['en', 'ko']) await newMove(browser, lang);
     await ordinary(browser);
     console.log('New move and mastery tooltips passed in both languages');

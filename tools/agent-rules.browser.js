@@ -168,9 +168,9 @@ async function test(browser) {
   assert.equal(await run(() => state().me.status), 'cnf');
   console.log('HP boundaries, Explore switch, Confusion and explicit Fight passed');
 
-  // Fight's editable HP switch is off. The Poison option cannot relax the
+  // Fight's editable HP switch is off. The status damage option cannot relax the
   // native cutoff on an explicit fight or an exploration that would fight.
-  await edit({ ignorePoisonDamage: { enabled: true } });
+  await edit({ ignoreStatusDamage: { enabled: true } });
   for (const command of ['fight', 'explore']) {
     const start = await run(() => {
       const t = setup(29, 100);
@@ -187,7 +187,7 @@ async function test(browser) {
     await idle();
     assert.equal(await turn(), start + 1);
   }
-  console.log('Ignore Poison damage preserves the 29% and 30% combat boundary');
+  console.log('Ignore status damage preserves the 29% and 30% combat boundary');
 
   const sleep = await run(() => { const t = setup(); enemy(3, 1, true); return t; });
   assert.match(await run(() => act('explore').why), /next step/);
@@ -318,13 +318,13 @@ async function test(browser) {
 
   const ko = await guest(browser, true, 'ko');
   await ko.getByRole('button', { name: '자동 행동 규칙' }).click();
-  await ko.getByRole('checkbox', { name: '독 피해 무시' }).check();
-  await ko.getByRole('checkbox', { name: '화상 피해 무시' }).check();
+  await ko.getByRole('checkbox', { name: '상태 피해 무시' }).check();
+  assert.match(await ko.locator('[data-id=ignoreStatusDamage]').innerText(), /독·화상·씨뿌리기/);
   await ko.getByRole('checkbox', { name: '수동 방향 우선' }).check();
   await ko.getByRole('checkbox', { name: /아는 함정 위 도구 건너뛰기/ }).check();
-  assert.equal(await ko.evaluate(() => state().automation.draft.ignorePoisonDamage.enabled), true);
+  assert.equal(await ko.evaluate(() => state().automation.draft.ignoreStatusDamage.enabled), true);
   await ko.getByRole('button', { name: '취소', exact: true }).click();
-  assert.equal(await ko.evaluate(() => state().automation.rules.ignorePoisonDamage.enabled), false);
+  assert.equal(await ko.evaluate(() => state().automation.rules.ignoreStatusDamage.enabled), false);
   assert.deepEqual(await ko.evaluate(() => {
     const before = state().automation.rules;
     act('rules');
