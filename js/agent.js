@@ -100,7 +100,7 @@ const AgentView = (() => {
     if (top.box.querySelector('[autocomplete^="cc-"]')) labels.push('payment');
     modal.human = AgentCore.humanOnly(modal.title, modal.body, labels);
     for (const c of controls) {
-      c.human ??= !!modal.human && AgentCore.humanChoice(c.label);
+      c.human = c.human ?? (!!modal.human && AgentCore.humanChoice(c.label));
       if (c.human) c.disabled = true;
     }
     return modal;
@@ -393,7 +393,10 @@ const AgentView = (() => {
         if (key === 'value') patch.value = input.valueAsNumber;
         else if (key === 'response') patch.response = input.value;
         else if (key === 'enabled' || key === 'keepOne' || key === 'skipKnownTraps') patch[key] = input.checked;
-        else (patch.actions ??= {})[key] = input.checked;
+        else {
+          patch.actions = patch.actions ?? {};
+          patch.actions[key] = input.checked;
+        }
       }
     }
     return changes;

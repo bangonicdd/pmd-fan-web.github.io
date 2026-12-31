@@ -1,4 +1,4 @@
-// Offline combat wording and visibility checks with disposable guests.
+// Offline combat, targeting and visibility checks with disposable guests.
 'use strict';
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright-core');
@@ -43,6 +43,66 @@ async function effectiveness(browser, lang, mode) {
   }
   await page.close();
   return outcomes;
+}
+
+async function f130(browser, mode) {
+  const page = await guest(browser, mode, 'en');
+  // Lv50 Lucario vs Bisharp. Exercise both native keys on the running build.
+  for (const key of ['f', 'o']) for (const corner of [false, true]) {
+    for (const [hp, pp, move] of [[86, 10, 396], [86, 0, null], [1, 0, 98]]) {
+      const turn = await page.evaluate(([corner, hp, pp]) => {
+        const turn = setup(), d = Dungeon.floor;
+        Math.random = () => 0.5;
+        Dungeon.run.hard = true;
+        Object.assign(d.player, makeCreature(448, 50, { player: true, ability: 80, moves: [98, 396], pp: [10, pp] }),
+          { x: 10, y: 10, dir: 6, belly: 100, partners: 2 });
+        window.bisharp = Object.assign(makeCreature(625, 50, { ability: 128 }),
+          { x: corner ? 11 : 12, y: corner ? 11 : 10, hp, skipTurn: 1 });
+        d.mons.push(bisharp);
+        if (corner) d.tiles[10 * d.w + 11] = 0;
+        return turn;
+      }, [corner, hp, pp]);
+      await page.keyboard.press(key);
+      await page.waitForFunction(t => Dungeon.agent.idle() && Dungeon.floor.turn > t, turn);
+      const result = await page.evaluate(() => {
+        const { player: p, turn } = Dungeon.floor;
+        return [turn, p.x, p.y, p.dir, p.moves.map(m => m.pp), bisharp.hp];
+      });
+      const position = move ? [10, 10, corner ? 1 : 2] : [corner ? 10 : 11, 11, corner ? 0 : 1];
+      const left = [10 - Number(move === 98), pp - Number(move === 396)];
+      assert.deepEqual(result, [turn + 1, ...position, left, move ? 0 : hp], JSON.stringify({ mode, key, corner, hp, pp }));
+    }
+  }
+  await page.close();
+}
+
+async function hornAttack(page, en) {
+  for (const layout of ['open', 'wall', 'radar']) {
+    const result = await page.evaluate(layout => {
+      const turn = setup(), d = Dungeon.floor;
+      d.player.moves = [{ id: 30, pp: 10, max: 10 }];
+      for (const n of [1, 2]) Object.assign(enemy(n, n), { hp: 300, maxhp: 300, skipTurn: 1 });
+      if (layout === 'wall') d.tiles[11 * d.w + 12] = 0; // Corner on the second diagonal step.
+      d.radar = layout === 'radar';
+      if (d.radar) d.visible[12 * d.w + 12] = 0;
+      const { moves: [move], mons, radar } = state();
+      const random = Math.random;
+      Math.random = () => 0.5;
+      try {
+        const ok = act('skill', { slot: 0, dir: 1 }).ok;
+        return { turn, ok, label: move.rangeLabel, targets: move.targets.map(t => [t.dir, t.dist]),
+          reach: mons.map(m => m.canHitNow), markers: radar?.enemies, hits: d.mons.map(m => m.hp < 300) };
+      } finally { Math.random = random; d.radar = false; }
+    }, layout);
+    assert.ok(result.ok);
+    assert.equal(result.label, en ? 'Line 2' : '직선 2칸');
+    assert.deepEqual(result.targets, layout === 'open' ? [[1, 1], [1, 2]] : [[1, 1]], layout);
+    assert.deepEqual(result.reach, layout === 'radar' ? [true] : [true, layout === 'open'], layout);
+    if (layout === 'radar') assert.deepEqual(result.markers, [{ x: 12, y: 12 }]);
+    // Radar never grants a target preview, but a blind hit still lands.
+    assert.deepEqual(result.hits, [true, layout !== 'wall'], layout);
+    await page.waitForFunction(t => Dungeon.agent.idle() && Dungeon.floor.turn === t + 1, result.turn);
+  }
 }
 
 async function corners(page, en) {
@@ -288,14 +348,17 @@ async function test(browser, lang) {
     assert.equal(await button(new RegExp('^' + name + ' E[0-9]+ [(]' + dir + '[)]$')).count(), 1);
   }
   await corners(page, en);
+  await hornAttack(page, en);
   await napAfterCure(page, en);
   await page.close();
-  console.log(lang, 'combat wording, targets, visibility, tooltips and naps after cures passed');
+  console.log(lang, 'combat wording, Horn Attack, visibility, tooltips and naps after cures passed');
 }
 
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
   try {
+    for (const mode of [false, true]) await f130(browser, mode);
+    console.log('F130 Fight and Explore passed at two tiles and across a corner in both modes');
     for (const lang of ['en', 'ko']) {
       const ordinary = await effectiveness(browser, lang, false);
       assert.deepEqual(await effectiveness(browser, lang, true), ordinary);

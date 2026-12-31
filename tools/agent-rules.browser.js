@@ -69,6 +69,61 @@ async function manualFacing(browser, mode) {
   await page.close();
 }
 
+async function filteredFinishers(browser) {
+  const page = await guest(browser, true, 'en');
+  // Aegislash could walk toward the healthy Chansey to the east. A KO to
+  // the south (direction zero) is the only reason to stay and shoot.
+  for (const command of ['fight', 'explore']) for (const scenario of [
+    { moves: [308], use: 308 },                         // Hydro Cannon
+    { moves: [308], sleeper: true },                    // Piercing would wake the rear foe.
+    { moves: [308, 84], sleeper: true, use: 84 },       // Thunder Shock stops at the KO.
+    { moves: [253, 84], hp: 32 },                      // Only the excluded Uproar can KO.
+  ]) {
+    const result = await page.evaluate(({ command, moves, hp = 1, sleeper }) => {
+      const start = setup(), d = Dungeon.floor;
+      const p = Object.assign(d.player, makeCreature(681, 50, { player: true, ability: 176, moves }),
+        { x: 10, y: 10, dir: 6, blade: false, fsp: null, baseAbility: 176, recharge: false });
+      const chansey = (dx, dy) => {
+        const foe = Object.assign(makeCreature(113, 50, { ability: 30 }), { x: p.x + dx, y: p.y + dy, skipTurn: 1 });
+        d.mons.push(foe);
+        return foe;
+      };
+      const east = chansey(2, 0), south = chansey(0, 3);
+      south.hp = hp;
+      const rear = sleeper && Object.assign(chansey(0, 4), { status: 'slp', statusT: 99, napping: true });
+      const pp = p.moves.map(m => m.pp), random = Math.random;
+      let draws = 0;
+      const snapshot = () => JSON.stringify([draws, d.turn, p.dir, p.x, p.y, p.hp, p.moves, p.blade, p.fsp,
+        p.atk, p.fxUse, d.fx.length, d.popups.length, Dungeon._log, d.mons.map(m => [m.hp, m.status])]);
+      try {
+        Math.random = () => { draws++; return 0.6; };
+        const before = snapshot(), first = state().automation.decisions, middle = snapshot();
+        const second = state().automation.decisions, unchanged = before === middle && middle === snapshot();
+        const ok = act(command).ok;
+        return {
+          unchanged, first, second, ok, turns: d.turn - start, position: [p.x, p.y], dir: p.dir, blade: p.blade,
+          spent: p.moves.map((m, i) => pp[i] - m.pp), south: south.hp, east: east.hp === east.maxhp,
+          safe: !rear || (rear.hp === rear.maxhp && rear.status === 'slp'),
+        };
+      } finally { Math.random = random; }
+    }, { command, ...scenario });
+    const description = command + ' ' + JSON.stringify(scenario);
+    assert.equal(result.unchanged, true, description);
+    assert.deepEqual(result.first, result.second, description);
+    assert.deepEqual(Object.keys(result.first).sort(), ['explore', 'fight', 'rest', 'travel']);
+    assert.equal(result.first.explore.switching, true, description);
+    assert.deepEqual([result.ok, result.turns, result.east, result.safe], [true, 1, true, true], description);
+    assert.deepEqual(result.spent, scenario.moves.map(id => Number(id === scenario.use)), description);
+    assert.deepEqual(result.position, scenario.use ? [10, 10] : [11, 11], description);
+    assert.equal(result.south, scenario.use ? 0 : scenario.hp ?? 1, description);
+    assert.equal(result.blade, !!scenario.use, description);
+    if (scenario.use) assert.equal(result.dir, 0, description);
+    await page.waitForFunction(() => state().idle);
+  }
+  await page.close();
+  console.log('Read-only previews, off-axis finishers, collateral safety and rampage exclusion passed');
+}
+
 async function test(browser) {
   const page = await guest(browser, true, 'en');
   const run = fn => page.evaluate(fn);
@@ -292,28 +347,62 @@ async function test(browser) {
   await edit({ avoidSleep: { enabled: false } });
   assert.equal(await has('fight'), true);
   console.log('Area, piercing and wide collateral, filter alert and disable passed');
-  // A line attack is the only way across this strip of water. No fallback
-  // walk can conceal a filtered move or consume a turn.
-  await run(() => {
+  // Charging, delayed and rampage shots are the only options across this
+  // strip of water. No fallback walk can conceal a filtered move.
+  const unreachable = await run(() => {
     setup();
     const d = Dungeon.floor;
-    d.player.moves = [{ id: 76, pp: 5, max: 5 }];
+    d.player.moves = [];
     for (let y = 0; y < d.h; y++) d.tiles[y * d.w + 11] = 2;
-    enemy(3, 0);
+    Object.assign(enemy(3, 0), { skipTurn: 3, hp: 999, maxhp: 999 });
+    const decisions = state().automation.decisions;
+    d.player.moves = [76, 248, 253].map(id => ({ id, pp: 1, max: 5 }));
+    return decisions;
   });
+  assert.match(unreachable.fight.why, /No eligible enemy/);
+  assert.equal(unreachable.explore.switching, false);
+  assert.equal(unreachable.travel.why, '');
   await edit({ avoidForced: { response: 'popup' } });
-  assert.equal(await has('fight'), false);
+  for (const command of ['fight', 'explore']) assert.equal(await has(command), false);
+  const blocked = await turn();
   await press('f');
   assert.equal(await run(() => state().automation.popup.hits[0].id), 'avoidForced');
   await click('Return to manual control');
+  assert.match(await run(() => act('explore').why), /no safe action/);
+  assert.equal(await turn(), blocked);
+  await run(() => { Dungeon.floor.player.moves.length = 1; });
   await edit({ avoidForced: { enabled: false } });
   assert.equal(await run(() => act('fight').ok), true);
   await idle();
+  // Restore the mock floor's sight after the charging turn recomputes it.
+  await run(() => Dungeon.floor.visible.fill(1));
   assert.equal(await run(() => state().me.forced), true);
   assert.equal(await has('fight'), false);
-  await edit({ forced: { enabled: false } });
+  await edit({ forced: { enabled: false }, avoidForced: { enabled: true }, avoidSleep: { enabled: true } });
   assert.equal(await has('fight'), true);
-  console.log('Charging move exclusion and forced turn toggles passed');
+  const preview = await run(() => {
+    const d = Dungeon.floor, cell = 10 * d.w + 15;
+    d.radar = true;
+    const clear = state().automation.decisions;
+    enemy(5, 0, true);
+    d.visible[cell] = 0;
+    const hidden = state();
+    d.visible[cell] = 1;
+    const seen = state().automation.decisions.fight.why;
+    d.mons.pop();
+    return { clear, hidden: hidden.automation.decisions, radar: hidden.radar.enemies, seen };
+  });
+  assert.deepEqual(preview.radar, [{ x: 15, y: 10 }]);
+  assert.deepEqual(preview.hidden, preview.clear);
+  assert.match(preview.seen, /Avoid hitting sleepers/);
+  assert.deepEqual(await run(() => {
+    const { player, mons: [foe] } = Dungeon.floor, move = player.moves[0], random = Math.random;
+    Math.random = () => 0.5;
+    try { return [move.pp, act('fight').ok, move.pp, !!player.charging, foe.hp < foe.maxhp]; }
+    finally { Math.random = random; }
+  }), [0, true, 0, false, true]);
+  assert.equal(await turn(), blocked + 2);
+  console.log('Unreachable foe, charging, delayed and rampage exclusions and zero-PP release passed');
   await page.close();
 
   const ko = await guest(browser, true, 'ko');
@@ -354,6 +443,7 @@ async function test(browser) {
   try {
     for (const mode of [true, false]) await manualFacing(browser, mode);
     console.log('Manual facing, one-turn expiry, fallbacks, explicit aim and ordinary auto-aim passed');
+    await filteredFinishers(browser);
     await test(browser);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

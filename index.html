@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/galmuri@latest/dist/galmuri.css">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jua&display=swap">
-<link rel="stylesheet" href="css/style.css?v=156">
+<link rel="stylesheet" href="css/style.css?v=166">
 </head>
 <body>
 <div id="title-screen" class="screen">
@@ -26,6 +26,7 @@
     <p id="title-sub" class="dim"></p>
     <button id="btn-start" class="btn big">시작</button>
     <div id="title-acct"></div>
+    <div id="title-ex"><a class="btn sm ghost" href="explorer/index.html">미궁 탐험대 EX (베타)</a></div>
     <p class="dim tiny">비상업적 팬 게임 · 스프라이트: PMD SpriteCollab (CC BY-NC 4.0)</p>
   </div>
 </div>
@@ -113,48 +114,51 @@
 
 <div id="modal-root"></div>
 
-<script src="js/config.js?v=148"></script>
-<script src="js/lang.js?v=148"></script>
-<script>if (LANG === 'en') document.write('<script src="js/lang_en.js?v=161"><\/script>');</script>
-<script src="js/data.js?v=148"></script>
-<script src="js/eggmoves.js?v=148"></script>
-<script src="js/extramoves.js?v=148"></script>
-<script src="js/oldmoves.js?v=148"></script>
-<script src="js/terrainmoves.js?v=148"></script>
-<script src="js/champmoves.js?v=148"></script>
-<script src="js/extramegas.js?v=148"></script>
-<script src="js/defs.js?v=148"></script>
-<script src="js/concepts.js?v=148"></script>
-<script src="js/sprites.js?v=148"></script>
-<script src="js/townscene.js?v=148"></script>
-<script src="js/mechanics.js?v=161"></script>
-<script src="js/moverules.js?v=148"></script>
-<script>if (LANG === 'en') document.write('<script src="js/moverules_en.js?v=148"><\/script>');</script>
-<script src="js/abilities.js?v=148"></script>
-<script>if (LANG === 'en') document.write('<script src="js/abilities_en.js?v=148"><\/script>');</script>
-<script src="js/forms.js?v=148"></script>
-<script src="js/ui.js?v=162"></script>
-<script src="js/story.js?v=153"></script>
-<script src="js/scenes.js?v=148"></script>
-<script>if (LANG === 'en') document.write('<script src="js/scenes_en.js?v=148"><\/script>');</script>
-<script src="music/loops.js?v=148" onerror="window.MUSIC_LOOPS = {}"></script>
-<script src="js/audio.js?v=148"></script>
-<script src="js/progress.js?v=158"></script>
-<script src="js/codes.js?v=148"></script>
-<script src="js/online.js?v=148"></script>
-<script src="js/tiles.js?v=148"></script>
-<script src="js/gfx.js?v=148"></script>
-<script src="js/dungeon.js?v=164"></script>
-<script src="js/dex.js?v=148"></script>
-<script src="js/guide.js?v=148"></script>
-<script src="js/starter.js?v=148"></script>
+<script src="js/config.js?v=165"></script>
+<script src="js/lang.js?v=165"></script>
+<script>if (LANG === 'en') document.write('<script src="js/lang_en.js?v=165"><\/script>');</script>
+<script src="js/data.js?v=165"></script>
+<script src="js/eggmoves.js?v=165"></script>
+<script src="js/extramoves.js?v=165"></script>
+<script src="js/oldmoves.js?v=165"></script>
+<script src="js/terrainmoves.js?v=165"></script>
+<script src="js/champmoves.js?v=165"></script>
+<script src="js/extramegas.js?v=165"></script>
+<script src="js/defs.js?v=165"></script>
+<script src="js/concepts.js?v=165"></script>
+<script src="js/sprites.js?v=165"></script>
+<script src="js/townscene.js?v=165"></script>
+<script src="js/mechanics.js?v=165"></script>
+<script src="js/moverules.js?v=165"></script>
+<script>if (LANG === 'en') document.write('<script src="js/moverules_en.js?v=165"><\/script>');</script>
+<script src="js/abilities.js?v=165"></script>
+<script>if (LANG === 'en') document.write('<script src="js/abilities_en.js?v=165"><\/script>');</script>
+<script src="js/forms.js?v=165"></script>
+<script src="js/ui.js?v=165"></script>
+<script src="js/story.js?v=165"></script>
+<script src="js/scenes.js?v=165"></script>
+<script>if (LANG === 'en') document.write('<script src="js/scenes_en.js?v=165"><\/script>');</script>
+<script src="music/loops.js?v=165" onerror="window.MUSIC_LOOPS = {}"></script>
+<script src="js/audio.js?v=165"></script>
+<script src="js/progress.js?v=165"></script>
+<script src="js/codes.js?v=165"></script>
+<script src="js/online.js?v=165"></script>
+<script src="js/tiles.js?v=165"></script>
+<script src="js/gfx.js?v=165"></script>
+<script src="js/fxsheets.js?v=165"></script>
+<script src="js/movesfx.js?v=165"></script>
+<script src="js/movefx.js?v=165"></script>
+<script src="js/dungeon.js?v=165"></script>
+<script src="js/dex.js?v=165"></script>
+<script src="js/guide.js?v=165"></script>
+<script src="js/starter.js?v=165"></script>
 <script>applyLangData(); applyLangDom();</script>
-<script src="js/main.js?v=164"></script>
+<script src="js/main.js?v=165"></script>
 <!-- AI·텍스트 모드 (fork): ?agent=1 일 때만 화면이 바뀐다. 보통 화면에는 처음 화면에 켜는 버튼 하나만 생긴다 -->
-<script src="js/agent-core.js?v=164"></script>
-<script src="js/agent-town.js?v=164"></script>
-<script src="js/agent-rescue.js?v=164"></script>
-<script src="js/agent-save.js?v=157"></script>
-<script src="js/agent.js?v=164"></script>
+<script src="js/agent-core.js?v=165"></script>
+<script src="js/agent-town.js?v=165"></script>
+<script src="js/agent-rescue.js?v=165"></script>
+<script src="js/agent-save.js?v=165"></script>
+<script src="js/agent.js?v=165"></script>
 </body>
 </html>

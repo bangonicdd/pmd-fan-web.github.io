@@ -57,7 +57,7 @@ async function statusDamage(page, status) {
       // A delayed 1 HP hit on the first damage tick is offset by regeneration.
       // No visible enemy can interrupt the command and hide a failed damage stop.
       const user = Object.assign(makeCreature(7, 1), { x: 1, y: 1 });
-      d.delayed.push({ user, t: d.player, at: turn + 2, move: { ...DATA.moves[33], p: 1 } });
+      d.delayed.push({ user, targets: [d.player], at: turn + 2, move: { ...DATA.moves[33], p: 1 } });
     } else if (scenario === 'enemy') {
       if (status === 'seed') d.player.seeded.k = 1;
       else d.player.stTick = 1;

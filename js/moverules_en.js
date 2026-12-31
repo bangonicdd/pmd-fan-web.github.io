@@ -8,6 +8,8 @@ const MOVE_RULE_EN = {
 "비가 오면 반드시 맞는다.": "Always hits in rain.",
 "쾌청이면 위력이 떨어지지 않고 오히려 1.5배가 된다.": "In harsh sunlight its power doesn't drop; it becomes ×1.5 instead.",
 "전기를 모으고 있다!": "is storing electricity!",
+"우주의 힘을 모으고 있다!": "is overflowing with space power!",
+"1턴째에 힘을 모으며 특수공격이 오르고 다음 행동 때 쏜다.": "Turn 1: gathers power and raises Sp. Atk, then fires on the next action.",
 "1턴째에 전기를 모으며 특수공격이 오르고 다음 행동 때 쏜다. 비가 오면 모으지 않고 바로 쏜다.": "Turn 1: stores electricity and raises Sp. Atk, then fires on the next action. Fires at once without charging in rain.",
 "전기를 두른 얼음 덩어리를 2턴째에 상대에게 부딪친다. 마비 상태로 만들 때가 있다.": "Hits the target with an electrified ice block on turn 2. May paralyze.",
 "모든 것을 얼리는 바람으로 2턴째에 상대를 감싼다. 화상 상태로 만들 때가 있다.": "Wraps the target in freezing wind on turn 2. May burn.",
@@ -86,5 +88,3 @@ const MOVE_RULE_EN = {
 for (const r of Object.values(MOVE_RULES)) for (const k of Object.keys(r)) if (typeof r[k] === 'string' && MOVE_RULE_EN[r[k]]) r[k] = MOVE_RULE_EN[r[k]];
 for (const m of Object.values(DATA.moves)) if (m && MOVE_RULE_EN[m.d]) m.d = MOVE_RULE_EN[m.d];
 for (const s of Object.values(DATA.species)) if (s.cr && MOVE_RULE_EN[s.cr[0]]) s.cr = [MOVE_RULE_EN[s.cr[0]], ...s.cr.slice(1)];
-// 관통 기술: 앞 문장 + 영어 관통 문장 (js/moverules.js PIERCE_MOVES)
-for (const r of Object.values(MOVE_RULES)) { const i = typeof r.text === 'string' ? r.text.indexOf(' Hits all foes') : -1; if (i > 0 && MOVE_RULE_EN[r.text.slice(0, i)]) r.text = MOVE_RULE_EN[r.text.slice(0, i)] + r.text.slice(i); }

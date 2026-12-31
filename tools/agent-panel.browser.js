@@ -151,7 +151,7 @@ async function readyHp(browser) {
     // Fix only the amount of the next hit. The keyboard, damage and turn
     // completion paths all run through the game.
     const d = Dungeon.floor, hit = calcHit;
-    d.delayed.push({ user: enemy(3, 0, true), t: d.player, at: d.turn + 1, move: DATA.moves[33] });
+    d.delayed.push({ user: enemy(3, 0, true), targets: [d.player], at: d.turn + 1, move: DATA.moves[33] });
     calcHit = () => { calcHit = hit; return { hit: true, dmg: 10, eff: 1 }; };
     AgentView.refresh();
   });
@@ -181,7 +181,7 @@ async function timing(browser) {
   const result = await run(() => {
     setup();
     const d = Dungeon.floor, user = enemy(3, 0, true);
-    d.delayed.push({ user, t: d.player, at: d.turn + 1, move: { ...DATA.moves[147], a: 0 } });
+    d.delayed.push({ user, targets: [d.player], at: d.turn + 1, move: { ...DATA.moves[147], a: 0 } });
     const first = act('wait', { why: 'delayed effect' });
     const second = act('wait', { why: 'must be rejected' });
     return [first.ok, second.ok, state().turn, state().idle, d.player.status, document.querySelector('.agent-signal').innerText];
